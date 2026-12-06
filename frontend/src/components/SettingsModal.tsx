@@ -77,7 +77,7 @@ export function SettingsModal({ settings, onClose, onSaved }: Props) {
                 const next = e.target.value;
                 setProvider(next);
                 if (next === "gemini" && !model.includes("gemini")) {
-                  setModel("gemini-2.5-flash");
+                  setModel("gemini-3.5-flash-lite");
                 } else if (next === "openai" && model.includes("gemini")) {
                   setModel("gpt-4o-mini");
                 }
@@ -99,9 +99,31 @@ export function SettingsModal({ settings, onClose, onSaved }: Props) {
                 type="text"
                 value={model}
                 onChange={(e) => setModel(e.target.value)}
-                placeholder={provider === "gemini" ? "gemini-2.5-flash" : "gpt-4o-mini"}
+                placeholder={provider === "gemini" ? "gemini-3.5-flash-lite" : "gpt-4o-mini"}
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
+              {provider === "gemini" && (
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {[
+                    { id: "gemini-3.5-flash-lite", label: "gemini-3.5-flash-lite (Mặc định · Nhanh, miễn phí)" },
+                    { id: "gemini-3.8-flash", label: "gemini-3.8-flash (Thông minh hơn, miễn phí)" },
+                    { id: "gemini-4-hydrogen", label: "gemini-4-hydrogen (Gemini 4, miễn phí)" },
+                  ].map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => setModel(preset.id)}
+                      className={`rounded-md border px-2 py-1 text-[11px] font-medium transition ${
+                        model === preset.id
+                          ? "border-indigo-500 bg-indigo-50 text-indigo-700"
+                          : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 

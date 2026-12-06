@@ -40,8 +40,18 @@ Tuỳ chọn: tạo file `.env` trong `d:\project\tukhoa\backend\.env` (hoặc c
 ```env
 LLM_PROVIDER=gemini
 GEMINI_API_KEY=your_gemini_api_key_here
-LLM_MODEL=gemini-2.5-flash
+LLM_MODEL=gemini-3.5-flash-lite
 ```
+
+### Cấu hình Google Gemini API miễn phí (Free Tier)
+
+- **Trạng thái `gemini-2.5-flash`**: Đã được Google đánh dấu **deprecated từ ngày 01/12/2026** và gỡ khỏi danh sách chọn mới trên Google AI Studio. Các request cũ gửi vào `gemini-2.5-flash` được tự động định tuyến sang `gemini-3.5-flash-lite`, đồng thời tham số `temperature` đã bị loại bỏ trên các model Gemini 3.5+/4.
+- **Tạo API key miễn phí (\$0, không cần thẻ tín dụng)**: Truy cập [Google AI Studio](https://aistudio.google.com/apikey) → tạo API key rồi dán vào `.env` hoặc mục **Cài đặt** trên giao diện web.
+- **Các model Gemini Free Tier khuyên dùng trong TuKhoa**:
+  - `gemini-3.5-flash-lite` *(mặc định)* — phản hồi nhanh, chịu tải batch từ vựng tốt, tối ưu nhất cho lọc & dịch ngữ cảnh hàng loạt.
+  - `gemini-3.8-flash` — suy luận sắc bén hơn khi gặp câu học thuật/văn học phức tạp.
+  - `gemini-4-hydrogen` — model thế hệ Gemini 4 có hỗ trợ Free Tier.
+- **Lưu ý giới hạn Free Tier**: Google áp dụng hạn mức động theo project trên 3 chiều **RPM** (request/phút), **TPM** (token/phút) và **RPD** (request/ngày, reset lúc nửa đêm giờ Thái Bình Dương) — bạn có thể xem quota trực tiếp trong dashboard của Google AI Studio. Trên gói Free Tier, Google có thể dùng dữ liệu prompt/phản hồi để cải thiện sản phẩm, vì vậy không nên gửi tài liệu nội bộ nhạy cảm (hoặc dùng **Ollama local** qua tuỳ chọn OpenAI-compatible).
 
 Chạy backend server:
 

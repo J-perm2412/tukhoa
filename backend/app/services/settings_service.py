@@ -37,7 +37,7 @@ def get_effective_settings(db: Session) -> EffectiveSettings:
         rows.get("openai_base_url", env.openai_base_url).strip()
         or "https://api.openai.com/v1"
     )
-    llm_model = rows.get("llm_model", env.llm_model).strip() or "gemini-2.5-flash"
+    llm_model = rows.get("llm_model", env.llm_model).strip() or "gemini-3.5-flash-lite"
     default_min_cefr = rows.get("default_min_cefr", env.default_min_cefr).strip() or "B1"
 
     try:

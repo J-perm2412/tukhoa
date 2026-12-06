@@ -233,13 +233,21 @@ def test_mocked_gemini_and_openai_providers():
 
     async def _run():
         gemini = GeminiProvider(api_key="fake-key")
-        with patch("httpx.AsyncClient.post", new=AsyncMock(return_value=_MockResp({
+        assert gemini.model == "gemini-3.5-flash-lite"
+        mock_post = AsyncMock(return_value=_MockResp({
             "candidates": [{"content": {"parts": [{"text": sample_json}]}}]
-        }))):
+        }))
+        with patch("httpx.AsyncClient.post", new=mock_post):
             g_out = await gemini.enrich_batch(inputs)
             assert len(g_out) == 1
             assert g_out[0].pos == "verb"
             assert g_out[0].collocations == ["mitigate risk", "mitigate overload"]
+
+            call_kwargs = mock_post.call_args.kwargs
+            assert call_kwargs["headers"]["x-goog-api-key"] == "fake-key"
+            gen_cfg = call_kwargs["json"]["generationConfig"]
+            assert gen_cfg["responseMimeType"] == "application/json"
+            assert "temperature" not in gen_cfg
 
         openai = OpenAIProvider(api_key="fake-key")
         with patch("httpx.AsyncClient.post", new=AsyncMock(return_value=_MockResp({
