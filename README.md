@@ -45,7 +45,6 @@ LLM_MODEL=gemini-3.5-flash-lite
 
 ### Cấu hình Google Gemini API miễn phí (Free Tier)
 
-- **Trạng thái `gemini-2.5-flash`**: Đã được Google đánh dấu **deprecated từ ngày 01/12/2026** và gỡ khỏi danh sách chọn mới trên Google AI Studio. Các request cũ gửi vào `gemini-2.5-flash` được tự động định tuyến sang `gemini-3.5-flash-lite`, đồng thời tham số `temperature` đã bị loại bỏ trên các model Gemini 3.5+/4.
 - **Tạo API key miễn phí (\$0, không cần thẻ tín dụng)**: Truy cập [Google AI Studio](https://aistudio.google.com/apikey) → tạo API key rồi dán vào `.env` hoặc mục **Cài đặt** trên giao diện web.
 - **Các model Gemini Free Tier khuyên dùng trong TuKhoa**:
   - `gemini-3.5-flash-lite` *(mặc định)* — phản hồi nhanh, chịu tải batch từ vựng tốt, tối ưu nhất cho lọc & dịch ngữ cảnh hàng loạt.
