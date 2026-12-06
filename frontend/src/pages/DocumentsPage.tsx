@@ -1,0 +1,307 @@
+import { useState, type FormEvent } from "react";
+import { Upload, FileText, Trash2, ArrowRight, Sparkles, BookOpen } from "lucide-react";
+import type { DocumentSummary, LanguageInfo } from "../types";
+
+interface Props {
+  documents: DocumentSummary[];
+  languages: LanguageInfo[];
+  loading: boolean;
+  onRefresh: () => Promise<void>;
+  onOpenDocument: (docId: number) => void;
+  onUploadFile: (file: File, language: string, title?: string) => Promise<void>;
+  onSubmitText: (title: string, text: string, language: string) => Promise<void>;
+  onDeleteDocument: (docId: number) => Promise<void>;
+}
+
+export function DocumentsPage({
+  documents,
+  languages,
+  loading,
+  onOpenDocument,
+  onUploadFile,
+  onSubmitText,
+  onDeleteDocument,
+}: Props) {
+  const [tab, setTab] = useState<"file" | "paste">("file");
+  const [language, setLanguage] = useState("en");
+  const [title, setTitle] = useState("");
+  const [pasteText, setPasteText] = useState("");
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleFileSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!selectedFile) return;
+    setError(null);
+    setSubmitting(true);
+    try {
+      await onUploadFile(selectedFile, language, title);
+      setSelectedFile(null);
+      setTitle("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Không thể tải tài liệu.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handlePasteSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!pasteText.trim()) return;
+    setError(null);
+    setSubmitting(true);
+    try {
+      await onSubmitText(
+        title.trim() || "Đoạn văn ngoại ngữ",
+        pasteText,
+        language
+      );
+      setPasteText("");
+      setTitle("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Không thể xử lý văn bản.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="space-y-8">
+      <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
+          <div>
+            <h2 className="text-lg font-semibold text-slate-900">
+              Nhập tài liệu để lọc từ vựng
+            </h2>
+            <p className="text-sm text-slate-500">
+              Hỗ trợ PDF, DOCX, phụ đề SRT, TXT/MD hoặc dán trực tiếp đoạn văn bản.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 rounded-lg bg-slate-100 p-1">
+            <button
+              type="button"
+              onClick={() => setTab("file")}
+              className={`rounded-md px-3 py-1.5 text-sm font-medium transition ${
+                tab === "file"
+                  ? "bg-white text-slate-900 shadow-sm"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              Tải file lên
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab("paste")}
+              className={`rounded-md px-3 py-1.5 text-sm font-medium transition ${
+                tab === "paste"
+                  ? "bg-white text-slate-900 shadow-sm"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              Dán văn bản
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-5 grid gap-4 sm:grid-cols-2">
+          <div>
+            <label className="block text-xs font-medium uppercase tracking-wide text-slate-500">
+              Ngôn ngữ tài liệu
+            </label>
+            <select
+              value={language}
+              onChange={(e) => setLanguage(e.target.value)}
+              className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+            >
+              {languages.map((lang) => (
+                <option key={lang.code} value={lang.code} disabled={!lang.enabled}>
+                  {lang.name} {!lang.enabled ? `(${lang.note})` : ""}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-medium uppercase tracking-wide text-slate-500">
+              Tên tài liệu (tuỳ chọn)
+            </label>
+            <input
+              type="text"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="Ví dụ: Chapter 1 - Atomic Habits"
+              className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+            />
+          </div>
+        </div>
+
+        {error && (
+          <div className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+            {error}
+          </div>
+        )}
+
+        {tab === "file" ? (
+          <form onSubmit={handleFileSubmit} className="mt-4 space-y-4">
+            <label
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragging(true);
+              }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragging(false);
+                const file = e.dataTransfer.files?.[0];
+                if (file) setSelectedFile(file);
+              }}
+              className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed p-8 text-center transition ${
+                dragging
+                  ? "border-indigo-500 bg-indigo-50/50"
+                  : "border-slate-300 bg-slate-50/60 hover:border-indigo-400"
+              }`}
+            >
+              <Upload className="h-8 w-8 text-indigo-500" />
+              <p className="mt-2 text-sm font-medium text-slate-800">
+                {selectedFile
+                  ? `Đã chọn: ${selectedFile.name} (${Math.round(selectedFile.size / 1024)} KB)`
+                  : "Kéo thả file vào đây hoặc bấm để chọn"}
+              </p>
+              <p className="mt-1 text-xs text-slate-500">
+                Định dạng hỗ trợ: .pdf, .docx, .srt, .txt, .md
+              </p>
+              <input
+                type="file"
+                accept=".pdf,.docx,.srt,.txt,.md"
+                className="hidden"
+                onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
+              />
+            </label>
+
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={!selectedFile || submitting}
+                className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Sparkles className="h-4 w-4" />
+                {submitting ? "Đang phân tích & lọc từ..." : "Tải lên & Lọc từ vựng"}
+              </button>
+            </div>
+          </form>
+        ) : (
+          <form onSubmit={handlePasteSubmit} className="mt-4 space-y-4">
+            <textarea
+              rows={6}
+              value={pasteText}
+              onChange={(e) => setPasteText(e.target.value)}
+              placeholder="Dán bài báo, đoạn sách, transcript bài giảng tiếng Anh vào đây..."
+              className="w-full rounded-xl border border-slate-300 p-3 text-sm focus:border-indigo-500 focus:outline-none"
+            />
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={pasteText.trim().length < 10 || submitting}
+                className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Sparkles className="h-4 w-4" />
+                {submitting ? "Đang phân tích..." : "Trích xuất từ vựng"}
+              </button>
+            </div>
+          </form>
+        )}
+      </section>
+
+      <section className="space-y-4">
+        <div className="flex items-center justify-between">
+          <h3 className="text-base font-semibold text-slate-900">
+            Tài liệu đã nhập ({documents.length})
+          </h3>
+        </div>
+
+        {loading ? (
+          <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+            Đang tải danh sách tài liệu...
+          </div>
+        ) : documents.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center">
+            <BookOpen className="mx-auto h-9 w-9 text-slate-400" />
+            <p className="mt-2 text-sm font-medium text-slate-700">
+              Chưa có tài liệu nào
+            </p>
+            <p className="mt-1 text-xs text-slate-500">
+              Hãy tải một file PDF/DOCX/TXT hoặc dán một đoạn văn tiếng Anh ở trên để bắt đầu.
+            </p>
+          </div>
+        ) : (
+          <div className="grid gap-4 md:grid-cols-2">
+            {documents.map((doc) => (
+              <div
+                key={doc.id}
+                className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-5 shadow-sm transition hover:border-indigo-300"
+              >
+                <div>
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-3">
+                      <div className="rounded-lg bg-indigo-50 p-2 text-indigo-600">
+                        <FileText className="h-5 w-5" />
+                      </div>
+                      <div>
+                        <h4 className="font-semibold text-slate-900 line-clamp-1">
+                          {doc.title}
+                        </h4>
+                        <p className="text-xs text-slate-500">
+                          {doc.filename} · {doc.source_type.toUpperCase()} · {doc.language.toUpperCase()} ·{" "}
+                          {doc.word_count.toLocaleString()} từ
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteDocument(doc.id)}
+                      title="Xoá tài liệu"
+                      className="rounded-md p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  <div className="mt-4 grid grid-cols-3 gap-2 text-center">
+                    <div className="rounded-lg bg-slate-50 p-2">
+                      <div className="text-base font-semibold text-slate-800">
+                        {doc.vocab_new}
+                      </div>
+                      <div className="text-[11px] text-slate-500">Từ mới</div>
+                    </div>
+                    <div className="rounded-lg bg-indigo-50/70 p-2">
+                      <div className="text-base font-semibold text-indigo-700">
+                        {doc.vocab_learning}
+                      </div>
+                      <div className="text-[11px] text-indigo-600">Đang học</div>
+                    </div>
+                    <div className="rounded-lg bg-emerald-50/70 p-2">
+                      <div className="text-base font-semibold text-emerald-700">
+                        {doc.vocab_known}
+                      </div>
+                      <div className="text-[11px] text-emerald-600">Đã biết</div>
+                    </div>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => onOpenDocument(doc.id)}
+                  className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50/60 px-3 py-2 text-sm font-medium text-indigo-700 transition hover:bg-indigo-100"
+                >
+                  Duyệt {doc.vocab_total} từ vựng
+                  <ArrowRight className="h-4 w-4" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
