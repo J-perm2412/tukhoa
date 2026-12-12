@@ -2,19 +2,21 @@
 
 Ứng dụng web chạy cục bộ (local-first) giúp trích xuất từ vựng đáng học từ tài liệu (`.pdf`, `.docx`, `.txt`, `.srt`, hoặc dán văn bản), làm giàu nghĩa theo đúng ngữ cảnh câu gốc bằng AI/NLP và tạo bài tập lặp lại ngắt quãng (**FSRS**).
 
-## Tính năng Phase 1 (MVP)
+## Tính năng
 
-- **Nhập tài liệu đa định dạng**: PDF (PyMuPDF), DOCX, SRT phụ đề, TXT/MD hoặc dán văn bản trực tiếp; giữ nguyên câu gốc và số trang.
+- **Nhập tài liệu đa định dạng**: PDF (PyMuPDF), DOCX, SRT phụ đề, TXT/MD hoặc dán văn bản trực tiếp (giới hạn upload tối đa **20MB**); giữ nguyên câu gốc và số trang.
 - **Lọc & xếp hạng từ vựng thông minh (Hybrid NLP + LLM)**:
   - Tiền xử lý cục bộ 0 chi phí API: tách câu, lemmatization (`simplemma`), loại stopwords, chấm điểm CEFR (`A1`–`C2`) qua `wordfreq`, tự động nhận diện từ đã đánh dấu **Đã biết**.
-  - Kiến trúc `LanguageAdapter` đa ngôn ngữ: đã kích hoạt đầy đủ **Tiếng Anh (`en`)**, có sẵn khung chờ kích hoạt cho **Tiếng Nga (`ru`)**.
+  - Kiến trúc `LanguageAdapter` đa ngôn ngữ: đã kích hoạt đầy đủ **Tiếng Anh (`en`)** và **Tiếng Nga (`ru`)** (tách từ Cyrillic, chuẩn hóa `ё` → `е`, cloze & Edge-TTS `ru-RU-SvetlanaNeural`).
   - Làm giàu theo batch bằng **Gemini**, **OpenAI / Ollama**, hoặc chế độ **Offline Fallback** (vẫn học bình thường kể cả khi chưa nhập API key).
-- **Duyệt từ (Triage)**: Lọc theo CEFR, trạng thái (`Mới`, `Đang học`, `Đã biết`, `Bỏ qua`), chọn hàng loạt để dịch ngữ cảnh hoặc thêm vào SRS.
-- **Phòng ôn tập FSRS**:
-  - Hỗ trợ 2 dạng thẻ cho mỗi từ: **Flashcard** (từ + phát âm + câu ngữ cảnh) và **Cloze** (điền từ vào câu gốc).
-  - Thuật toán **FSRS** dự đoán chính xác khoảng thời gian ôn tiếp theo (`Quên`, `Khó`, `Tốt`, `Dễ`) + phím tắt (`Space`, `1`–`4`).
+- **Duyệt từ & Chỉnh sửa trực tiếp**:
+  - Lọc theo CEFR, trạng thái (`Mới`, `Đang học`, `Đã biết`, `Bỏ qua`), chọn hàng loạt để dịch ngữ cảnh hoặc thêm vào SRS.
+  - Chỉnh sửa trực tiếp nghĩa tiếng Việt/Anh, phiên âm IPA, từ loại (POS), ghi chú và collocations qua `PATCH /api/vocab/{vocab_id}` — tự động đồng bộ vào các thẻ Flashcard & Cloze trong SRS.
+- **Phòng ôn tập FSRS & Trắc nghiệm nhanh**:
+  - **Ôn tập FSRS**: Hỗ trợ 2 dạng thẻ cho mỗi từ (**Flashcard** và **Cloze**) với thuật toán **FSRS** (`Quên`, `Khó`, `Tốt`, `Dễ`) + phím tắt (`Space`, `1`–`4`).
+  - **Trắc nghiệm nhanh (`GET /api/srs/quiz`)**: Tạo bài trắc nghiệm điền từ theo ngữ cảnh câu gốc (cloze + 3 từ gây nhiễu cùng ngôn ngữ, 0 chi phí LLM), hỗ trợ chọn nhanh bằng phím `1`–`4`.
   - Phát âm bằng **Edge-TTS** (cache file `.mp3` cục bộ) và tự fallback sang Web Speech API của trình duyệt khi offline.
-- **Kho từ, Thống kê & Xuất Anki**: Biểu đồ 14 ngày, phân bố CEFR, tỷ lệ nhớ và xuất CSV UTF-8 BOM cho Anki/Excel.
+- **Kho từ, Thống kê Streak & Xuất Anki**: Chuỗi ngày học liên tục (`current_streak_days`, `longest_streak_days`), biểu đồ 14 ngày, phân bố CEFR, tỷ lệ nhớ và xuất CSV UTF-8 BOM cho Anki/Excel.
 
 ---
 

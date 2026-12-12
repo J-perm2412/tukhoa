@@ -18,6 +18,7 @@ from app.schemas.vocab import (
     VocabEnrichResponse,
     VocabTriageRequest,
     VocabTriageResponse,
+    VocabUpdateRequest,
 )
 from app.services.llm.provider import EnrichInput, enrich_items_in_batches
 from app.services.settings_service import build_llm_provider, get_effective_settings
@@ -223,6 +224,49 @@ def list_vocab_bank(
     stmt = stmt.order_by(VocabItem.updated_at.desc(), VocabItem.id.desc()).limit(limit)
     rows = db.execute(stmt).all()
     return [_to_bank_item(db, vocab, state.status) for vocab, state in rows]
+
+
+@router.patch("/vocab/{vocab_id}", response_model=VocabBankItem)
+def update_vocab(
+    vocab_id: int,
+    payload: VocabUpdateRequest,
+    db: Session = Depends(get_db),
+):
+    """Update user-edited vocab metadata and sync changes into existing SRS cards."""
+    vocab = db.get(VocabItem, vocab_id)
+    if vocab is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy từ vựng.")
+
+    fields_set = payload.model_fields_set
+    for field_name in ("meaning_vi", "meaning_en", "ipa", "pos", "usage_note"):
+        if field_name in fields_set:
+            raw_val = getattr(payload, field_name)
+            cleaned = raw_val.strip() if isinstance(raw_val, str) else ""
+            setattr(vocab, field_name, cleaned or None)
+
+    if "meaning_vi" in fields_set:
+        occurrences = db.scalars(
+            select(VocabOccurrence).where(VocabOccurrence.vocab_id == vocab.id)
+        ).all()
+        for occ in occurrences:
+            occ.contextual_meaning_vi = None
+
+    if "collocations" in fields_set:
+        cleaned_collocs: list[str] = []
+        seen: set[str] = set()
+        for item in payload.collocations or []:
+            trimmed = item.strip()
+            if trimmed and trimmed.lower() not in seen:
+                seen.add(trimmed.lower())
+                cleaned_collocs.append(trimmed)
+        vocab.collocations_json = json.dumps(cleaned_collocs, ensure_ascii=False)
+
+    refresh_card_content_for_vocab(db, vocab)
+    db.commit()
+    db.refresh(vocab)
+
+    state = db.get(UserVocabState, vocab.id)
+    return _to_bank_item(db, vocab, state.status if state else "new")
 
 
 @router.get("/audio/{vocab_id}")

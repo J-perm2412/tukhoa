@@ -17,6 +17,15 @@ class VocabTriageRequest(BaseModel):
     document_id: int | None = None
 
 
+class VocabUpdateRequest(BaseModel):
+    meaning_vi: str | None = None
+    meaning_en: str | None = None
+    ipa: str | None = None
+    pos: str | None = None
+    usage_note: str | None = None
+    collocations: list[str] | None = None
+
+
 class VocabBankItem(BaseModel):
     vocab_id: int
     language: str

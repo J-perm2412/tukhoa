@@ -22,10 +22,12 @@ export default function App() {
   const [documents, setDocuments] = useState<DocumentSummary[]>([]);
   const [settings, setSettings] = useState<SettingsOut | null>(null);
   const [loadingDocs, setLoadingDocs] = useState(true);
+  const [bootstrapError, setBootstrapError] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
 
   const loadBootstrap = useCallback(async () => {
     setLoadingDocs(true);
+    setBootstrapError(null);
     try {
       const [docs, cfg] = await Promise.all([
         api.listDocuments(),
@@ -33,6 +35,12 @@ export default function App() {
       ]);
       setDocuments(docs);
       setSettings(cfg);
+    } catch (err) {
+      setBootstrapError(
+        err instanceof Error
+          ? err.message
+          : "Không thể kết nối máy chủ TuKhoa. Vui lòng thử lại."
+      );
     } finally {
       setLoadingDocs(false);
     }
@@ -133,6 +141,19 @@ export default function App() {
       </header>
 
       <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6">
+        {bootstrapError && (
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+            <span>{bootstrapError}</span>
+            <button
+              type="button"
+              onClick={() => void loadBootstrap()}
+              className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700"
+            >
+              Thử lại
+            </button>
+          </div>
+        )}
+
         {view === "documents" && (
           <DocumentsPage
             documents={documents}

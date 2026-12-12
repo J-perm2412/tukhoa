@@ -52,6 +52,24 @@ class DailyReviewPoint(BaseModel):
     count: int
 
 
+class QuizQuestionOut(BaseModel):
+    vocab_id: int
+    lemma: str
+    display_form: str
+    language: str
+    cefr_level: str
+    ipa: str | None = None
+    prompt_sentence: str
+    correct_answer: str
+    options: list[str]
+    meaning_vi: str | None = None
+
+
+class QuizResponse(BaseModel):
+    total: int
+    questions: list[QuizQuestionOut]
+
+
 class SrsStatsResponse(BaseModel):
     due_now: int
     reviewed_today: int
@@ -62,5 +80,7 @@ class SrsStatsResponse(BaseModel):
     vocab_known: int
     vocab_ignored: int
     retention_rate: float
+    current_streak_days: int = 0
+    longest_streak_days: int = 0
     cefr_breakdown: dict[str, int]
     daily_reviews: list[DailyReviewPoint]

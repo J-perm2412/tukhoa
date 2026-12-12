@@ -8,11 +8,14 @@ import {
   Volume2,
   XCircle,
   AlertTriangle,
+  Pencil,
+  X,
 } from "lucide-react";
 import { api } from "../api/client";
-import type { DocumentDetail, SettingsOut, VocabStatus } from "../types";
+import type { DocumentDetail, SettingsOut, VocabOccurrence, VocabStatus } from "../types";
 import { playVocabAudio } from "../utils/audio";
 import { cefrBadgeClass, highlightWord } from "../utils/format";
+import { VocabEditModal } from "../components/VocabEditModal";
 
 interface Props {
   documentId: number;
@@ -47,9 +50,12 @@ export function DocumentVocabPage({
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [editingVocab, setEditingVocab] = useState<VocabOccurrence | null>(null);
 
   const loadDetail = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
       const data = await api.getDocumentDetail(documentId, {
         status: statusFilter,
@@ -60,7 +66,7 @@ export function DocumentVocabPage({
       setDetail(data);
       setSelectedIds([]);
     } catch (err) {
-      setBanner(err instanceof Error ? err.message : "Không thể tải chi tiết tài liệu.");
+      setError(err instanceof Error ? err.message : "Không thể tải chi tiết tài liệu.");
     } finally {
       setLoading(false);
     }
@@ -93,6 +99,7 @@ export function DocumentVocabPage({
     if (ids.length === 0) return;
     setBusy(true);
     setBanner(null);
+    setError(null);
     try {
       const res = await api.enrichVocab(ids, documentId);
       setBanner(
@@ -101,7 +108,7 @@ export function DocumentVocabPage({
       );
       await loadDetail();
     } catch (err) {
-      setBanner(err instanceof Error ? err.message : "Lỗi làm giàu AI.");
+      setError(err instanceof Error ? err.message : "Lỗi làm giàu AI.");
     } finally {
       setBusy(false);
     }
@@ -111,6 +118,7 @@ export function DocumentVocabPage({
     if (ids.length === 0) return;
     setBusy(true);
     setBanner(null);
+    setError(null);
     try {
       const res = await api.triageVocab(ids, status, documentId);
       const label =
@@ -122,7 +130,7 @@ export function DocumentVocabPage({
       setBanner(label);
       await loadDetail();
     } catch (err) {
-      setBanner(err instanceof Error ? err.message : "Lỗi cập nhật trạng thái.");
+      setError(err instanceof Error ? err.message : "Lỗi cập nhật trạng thái.");
     } finally {
       setBusy(false);
     }
@@ -156,10 +164,10 @@ export function DocumentVocabPage({
       </div>
 
       {detail && (
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <h2 className="text-xl font-bold text-slate-900">
+            <div className="min-w-0">
+              <h2 className="break-words text-xl font-bold text-slate-900">
                 {detail.document.title}
               </h2>
               <p className="text-xs text-slate-500">
@@ -173,8 +181,8 @@ export function DocumentVocabPage({
 
           {noAiKey && (
             <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-              <div className="flex items-center gap-2">
-                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+              <div className="flex items-start gap-2 sm:items-center">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 sm:mt-0" />
                 <span>
                   Chưa cấu hình AI key (đang chạy chế độ Offline Fallback). Bạn vẫn tạo thẻ SRS bình thường, hoặc thêm Gemini/OpenAI key để dịch ngữ cảnh tự động.
                 </span>
@@ -206,19 +214,19 @@ export function DocumentVocabPage({
             ))}
           </div>
 
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
             <div className="flex flex-wrap items-center gap-2">
-              <div className="relative">
+              <div className="relative w-full sm:w-56">
                 <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
                 <input
                   type="text"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="Tìm từ hoặc câu..."
-                  className="rounded-lg border border-slate-300 py-1.5 pl-9 pr-3 text-sm focus:border-indigo-500 focus:outline-none"
+                  className="w-full rounded-lg border border-slate-300 py-1.5 pl-9 pr-3 text-sm focus:border-indigo-500 focus:outline-none"
                 />
               </div>
-              <div className="flex items-center gap-1">
+              <div className="flex flex-wrap items-center gap-1">
                 {CEFR_OPTIONS.map((lvl) => (
                   <button
                     key={lvl || "all"}
@@ -239,7 +247,7 @@ export function DocumentVocabPage({
             <select
               value={sort}
               onChange={(e) => setSort(e.target.value)}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700"
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 sm:w-auto"
             >
               <option value="priority">Ưu tiên đáng học nhất</option>
               <option value="frequency">Tần suất xuất hiện</option>
@@ -249,9 +257,42 @@ export function DocumentVocabPage({
         </div>
       )}
 
+      {error && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+          <span>{error}</span>
+          <div className="flex items-center gap-2">
+            {!detail && (
+              <button
+                type="button"
+                onClick={() => void loadDetail()}
+                className="rounded-lg bg-rose-600 px-3 py-1 text-xs font-semibold text-white hover:bg-rose-700"
+              >
+                Thử lại
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setError(null)}
+              aria-label="Đóng thông báo lỗi"
+              className="rounded p-1 text-rose-500 hover:bg-rose-100"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {banner && (
-        <div className="rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3 text-sm text-indigo-800">
-          {banner}
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3 text-sm text-indigo-800">
+          <span>{banner}</span>
+          <button
+            type="button"
+            onClick={() => setBanner(null)}
+            aria-label="Đóng thông báo"
+            className="rounded p-1 text-indigo-500 hover:bg-indigo-100"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
       )}
 
@@ -308,7 +349,7 @@ export function DocumentVocabPage({
         </div>
       ) : !detail || detail.vocab.length === 0 ? (
         <div className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-500">
-          Không có từ vựng nào khớp với bộ lọc hiện tại.
+          {error ? "Không thể hiển thị danh sách từ vựng." : "Không có từ vựng nào khớp với bộ lọc hiện tại."}
         </div>
       ) : (
         <div className="space-y-3">
@@ -322,15 +363,15 @@ export function DocumentVocabPage({
                   checked ? "border-indigo-400 ring-1 ring-indigo-200" : "border-slate-200"
                 }`}
               >
-                <div className="flex flex-wrap items-start justify-between gap-4">
-                  <div className="flex items-start gap-3">
+                <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
+                  <div className="flex min-w-0 flex-1 items-start gap-3">
                     <input
                       type="checkbox"
                       checked={checked}
                       onChange={() => toggleId(item.vocab_id)}
-                      className="mt-1 h-4 w-4 rounded border-slate-300 text-indigo-600"
+                      className="mt-1 h-4 w-4 shrink-0 rounded border-slate-300 text-indigo-600"
                     />
-                    <div>
+                    <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-lg font-bold text-slate-900">
                           {item.display_form}
@@ -382,7 +423,13 @@ export function DocumentVocabPage({
                         </p>
                       ) : (
                         <p className="mt-1 text-xs italic text-slate-400">
-                          Chưa dịch nghĩa — bấm "AI" hoặc chọn nhiều từ để làm giàu ngữ cảnh.
+                          Chưa dịch nghĩa — bấm "AI" hoặc "Sửa" để cập nhật nghĩa.
+                        </p>
+                      )}
+
+                      {item.meaning_en && (
+                        <p className="mt-0.5 text-xs text-slate-500">
+                          {item.meaning_en}
                         </p>
                       )}
 
@@ -392,6 +439,12 @@ export function DocumentVocabPage({
                           (Trang {item.page_no})
                         </span>
                       </p>
+
+                      {item.usage_note && (
+                        <p className="mt-1.5 text-xs text-slate-500">
+                          Ghi chú: {item.usage_note}
+                        </p>
+                      )}
 
                       {item.collocations.length > 0 && (
                         <div className="mt-2 flex flex-wrap gap-1.5">
@@ -408,7 +461,17 @@ export function DocumentVocabPage({
                     </div>
                   </div>
 
-                  <div className="flex shrink-0 items-center gap-1.5">
+                  <div className="flex shrink-0 flex-wrap items-center gap-1.5 pl-7 sm:pl-0">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setEditingVocab(item)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                      title="Chỉnh sửa thông tin từ vựng"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      Sửa
+                    </button>
                     <button
                       type="button"
                       disabled={busy}
@@ -458,6 +521,17 @@ export function DocumentVocabPage({
             );
           })}
         </div>
+      )}
+
+      {editingVocab && (
+        <VocabEditModal
+          vocab={editingVocab}
+          onClose={() => setEditingVocab(null)}
+          onSaved={async (updated) => {
+            setBanner(`Đã cập nhật thông tin từ "${updated.display_form}".`);
+            await loadDetail();
+          }}
+        />
       )}
     </div>
   );

@@ -1,23 +1,54 @@
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
+import random
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
-from app.db.models import ReviewLog, SrsCard, UserVocabState, VocabItem
+from app.db.models import (
+    Document,
+    DocumentSentence,
+    ReviewLog,
+    SrsCard,
+    UserVocabState,
+    VocabItem,
+    VocabOccurrence,
+)
 from app.schemas.srs import (
     DailyReviewPoint,
     DueCardOut,
     DueQueueResponse,
+    QuizQuestionOut,
+    QuizResponse,
     SrsReviewRequest,
     SrsReviewResponse,
     SrsStatsResponse,
 )
+from app.services.nlp.registry import get_adapter
 from app.services.settings_service import get_effective_settings
+from app.services.srs.cards import _pick_occurrence_for_vocab
 from app.services.srs.scheduler import format_interval_vi, preview_intervals, review_card
 
 router = APIRouter(prefix="/api/srs", tags=["srs"])
+
+_FALLBACK_DISTRACTORS: dict[str, list[str]] = {
+    "en": [
+        "resilient", "ephemeral", "ubiquitous", "scrutinize", "mitigate",
+        "pragmatic", "coherent", "ambiguous", "catalyst", "paradigm",
+        "eloquent", "inevitable", "elaborate", "substantiate", "fluctuate",
+        "comprehensive",
+    ],
+    "ru": [
+        "исследование", "контекст", "результат", "процесс", "значение",
+        "развитие", "структура", "анализ", "влияние", "подход",
+        "система", "метод", "пример", "принцип", "условие",
+        "решение",
+    ],
+}
+_DEFAULT_FALLBACK_DISTRACTORS = [
+    "context", "concept", "method", "process", "pattern", "factor",
+]
 
 
 def _safe_json(raw: str, default):
@@ -40,14 +71,7 @@ def get_due_cards(
     today_start = _start_of_utc_day(now)
     eff = get_effective_settings(db)
 
-    # Count distinct new cards introduced today (first review today)
-    reviewed_new_today = db.scalar(
-        select(func.count(func.distinct(ReviewLog.card_id))).where(
-            ReviewLog.reviewed_at >= today_start,
-            ReviewLog.fsrs_log_json.contains('"review_duration"'),
-        )
-    )
-    # Better: count cards whose earliest review was today
+    # Count cards whose earliest review was today
     first_reviews_subq = (
         select(
             ReviewLog.card_id,
@@ -64,7 +88,6 @@ def get_due_cards(
         )
         or 0
     )
-    del reviewed_new_today
     new_remaining = max(0, eff.daily_new_limit - int(new_done_today))
 
     # Due review/learning cards already started (reps > 0)
@@ -205,6 +228,183 @@ def submit_review(payload: SrsReviewRequest, db: Session = Depends(get_db)):
     )
 
 
+def _pick_distractors(
+    vocab: VocabItem,
+    correct_answer: str,
+    pool_by_lang: dict[str, list[VocabItem]],
+) -> list[str]:
+    """Choose 3 distinct same-language distractor words from DB, topping up from curated fallback."""
+    excluded = {
+        correct_answer.strip().lower(),
+        vocab.display_form.strip().lower(),
+        vocab.lemma.strip().lower(),
+    }
+    distractors: list[str] = []
+    seen_lower = set(excluded)
+
+    same_lang_candidates = [
+        item for item in pool_by_lang.get(vocab.language, []) if item.id != vocab.id
+    ]
+    random.shuffle(same_lang_candidates)
+    for cand in same_lang_candidates:
+        word = cand.display_form.strip()
+        if word and word.lower() not in seen_lower:
+            seen_lower.add(word.lower())
+            distractors.append(word)
+            if len(distractors) == 3:
+                return distractors
+
+    fallback_pool = list(
+        _FALLBACK_DISTRACTORS.get(vocab.language, _DEFAULT_FALLBACK_DISTRACTORS)
+    )
+    random.shuffle(fallback_pool)
+    for word in fallback_pool:
+        if word.lower() not in seen_lower:
+            seen_lower.add(word.lower())
+            distractors.append(word)
+            if len(distractors) == 3:
+                return distractors
+
+    return distractors
+
+
+def _compute_streaks(
+    review_timestamps: list[datetime],
+    today_utc: date,
+) -> tuple[int, int]:
+    """Compute (current_streak_days, longest_streak_days) from ReviewLog UTC dates."""
+    if not review_timestamps:
+        return 0, 0
+
+    review_dates = {
+        (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc))
+        .astimezone(timezone.utc)
+        .date()
+        for dt in review_timestamps
+    }
+    sorted_dates = sorted(review_dates)
+
+    longest = 0
+    run = 0
+    prev_date: date | None = None
+    for d in sorted_dates:
+        if prev_date is not None and d == prev_date + timedelta(days=1):
+            run += 1
+        else:
+            run = 1
+        if run > longest:
+            longest = run
+        prev_date = d
+
+    if today_utc in review_dates:
+        anchor = today_utc
+    elif (today_utc - timedelta(days=1)) in review_dates:
+        anchor = today_utc - timedelta(days=1)
+    else:
+        return 0, longest
+
+    current = 0
+    cursor = anchor
+    while cursor in review_dates:
+        current += 1
+        cursor -= timedelta(days=1)
+
+    return current, longest
+
+
+@router.get("/quiz", response_model=QuizResponse)
+def get_srs_quiz(
+    limit: int = Query(default=10, ge=1, le=50),
+    document_id: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    """Build contextual cloze multiple-choice quiz questions with zero LLM calls."""
+    parsed_doc_id: int | None = None
+    if document_id is not None and document_id.strip() != "":
+        try:
+            parsed_doc_id = int(document_id)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=422, detail="document_id phải là số nguyên."
+            ) from exc
+        if db.get(Document, parsed_doc_id) is None:
+            raise HTTPException(status_code=404, detail="Không tìm thấy tài liệu.")
+
+    candidates: list[tuple[VocabItem, VocabOccurrence, DocumentSentence]] = []
+    if parsed_doc_id is not None:
+        rows = db.execute(
+            select(VocabItem, VocabOccurrence, DocumentSentence)
+            .join(VocabOccurrence, VocabOccurrence.vocab_id == VocabItem.id)
+            .join(UserVocabState, UserVocabState.vocab_id == VocabItem.id)
+            .join(DocumentSentence, VocabOccurrence.sentence_id == DocumentSentence.id)
+            .where(
+                VocabOccurrence.document_id == parsed_doc_id,
+                UserVocabState.status != "ignored",
+            )
+            .order_by(
+                (UserVocabState.status == "learning").desc(),
+                VocabOccurrence.priority_score.desc(),
+            )
+        ).all()
+        candidates = [(v, occ, sent) for v, occ, sent in rows]
+    else:
+        learning_vocabs = db.scalars(
+            select(VocabItem)
+            .join(UserVocabState, UserVocabState.vocab_id == VocabItem.id)
+            .where(UserVocabState.status == "learning")
+            .order_by(VocabItem.updated_at.desc(), VocabItem.id.desc())
+        ).all()
+        for vocab in learning_vocabs:
+            occ, sent = _pick_occurrence_for_vocab(db, vocab.id)
+            if occ is not None and sent is not None and sent.text.strip():
+                candidates.append((vocab, occ, sent))
+
+    if not candidates:
+        return QuizResponse(total=0, questions=[])
+
+    if len(candidates) > limit:
+        selected = random.sample(candidates, limit)
+    else:
+        selected = list(candidates)
+        random.shuffle(selected)
+
+    languages_needed = {v.language for v, _, _ in selected}
+    pool_by_lang: dict[str, list[VocabItem]] = {}
+    for lang in languages_needed:
+        pool_by_lang[lang] = list(
+            db.scalars(select(VocabItem).where(VocabItem.language == lang)).all()
+        )
+
+    questions: list[QuizQuestionOut] = []
+    for vocab, occ, sent in selected:
+        adapter = get_adapter(vocab.language, allow_disabled=True)
+        prompt_sentence, correct_answer = adapter.make_cloze(
+            sent.text,
+            [occ.surface_form, vocab.display_form, vocab.lemma],
+        )
+        distractors = _pick_distractors(vocab, correct_answer, pool_by_lang)
+        options = [correct_answer] + distractors
+        random.shuffle(options)
+        meaning_vi = occ.contextual_meaning_vi or vocab.meaning_vi
+
+        questions.append(
+            QuizQuestionOut(
+                vocab_id=vocab.id,
+                lemma=vocab.lemma,
+                display_form=vocab.display_form,
+                language=vocab.language,
+                cefr_level=vocab.cefr_level,
+                ipa=vocab.ipa,
+                prompt_sentence=prompt_sentence,
+                correct_answer=correct_answer,
+                options=options,
+                meaning_vi=meaning_vi,
+            )
+        )
+
+    return QuizResponse(total=len(questions), questions=questions)
+
+
 @router.get("/stats", response_model=SrsStatsResponse)
 def get_srs_stats(db: Session = Depends(get_db)):
     now = datetime.now(timezone.utc)
@@ -247,16 +447,20 @@ def get_srs_stats(db: Session = Depends(get_db)):
     )
     retention_rate = round((passed_logs / total_logs) * 100.0, 1) if total_logs > 0 else 100.0
 
+    all_review_dts = list(db.scalars(select(ReviewLog.reviewed_at)).all())
+    current_streak_days, longest_streak_days = _compute_streaks(
+        all_review_dts, today_start.date()
+    )
+
     # 14-day review counts
     start_14 = today_start - timedelta(days=13)
-    recent_logs = db.scalars(
-        select(ReviewLog.reviewed_at).where(ReviewLog.reviewed_at >= start_14)
-    ).all()
     day_buckets: dict[str, int] = {
         (start_14 + timedelta(days=i)).strftime("%Y-%m-%d"): 0 for i in range(14)
     }
-    for dt in recent_logs:
+    for dt in all_review_dts:
         dt_utc = dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+        if dt_utc < start_14:
+            continue
         key = dt_utc.astimezone(timezone.utc).strftime("%Y-%m-%d")
         if key in day_buckets:
             day_buckets[key] += 1
@@ -271,6 +475,8 @@ def get_srs_stats(db: Session = Depends(get_db)):
         vocab_known=status_counts.get("known", 0),
         vocab_ignored=status_counts.get("ignored", 0),
         retention_rate=retention_rate,
+        current_streak_days=current_streak_days,
+        longest_streak_days=longest_streak_days,
         cefr_breakdown=cefr_breakdown,
         daily_reviews=[DailyReviewPoint(date=d, count=c) for d, c in day_buckets.items()],
     )

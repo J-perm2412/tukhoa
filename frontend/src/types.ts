@@ -143,6 +143,35 @@ export interface SrsStats {
   vocab_known: number;
   vocab_ignored: number;
   retention_rate: number;
+  current_streak_days?: number;
+  longest_streak_days?: number;
   cefr_breakdown: Record<string, number>;
   daily_reviews: { date: string; count: number }[];
+}
+
+export interface VocabUpdatePayload {
+  meaning_vi?: string;
+  meaning_en?: string;
+  ipa?: string;
+  pos?: string;
+  usage_note?: string;
+  collocations?: string[];
+}
+
+export interface QuizQuestion {
+  vocab_id: number;
+  lemma: string;
+  display_form: string;
+  language: string;
+  cefr_level: string;
+  ipa: string | null;
+  prompt_sentence: string;
+  correct_answer: string;
+  options: string[];
+  meaning_vi: string | null;
+}
+
+export interface QuizResponse {
+  total: number;
+  questions: QuizQuestion[];
 }

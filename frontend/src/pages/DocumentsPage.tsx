@@ -1,6 +1,9 @@
-import { useState, type FormEvent } from "react";
-import { Upload, FileText, Trash2, ArrowRight, Sparkles, BookOpen } from "lucide-react";
+import { useRef, useState, type FormEvent } from "react";
+import { Upload, FileText, Trash2, ArrowRight, Sparkles, BookOpen, RefreshCw } from "lucide-react";
 import type { DocumentSummary, LanguageInfo } from "../types";
+
+const MAX_FILE_SIZE_MB = 20;
+const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024;
 
 interface Props {
   documents: DocumentSummary[];
@@ -17,6 +20,7 @@ export function DocumentsPage({
   documents,
   languages,
   loading,
+  onRefresh,
   onOpenDocument,
   onUploadFile,
   onSubmitText,
@@ -29,17 +33,50 @@ export function DocumentsPage({
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [dragging, setDragging] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [deletingId, setDeletingId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const validateAndSetFile = (file: File | null) => {
+    if (!file) {
+      setSelectedFile(null);
+      return;
+    }
+    if (file.size > MAX_FILE_SIZE_BYTES) {
+      const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
+      setError(
+        `Tệp "${file.name}" có dung lượng ${sizeMb} MB, vượt quá giới hạn tối đa ${MAX_FILE_SIZE_MB} MB.`
+      );
+      setSelectedFile(null);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
+      return;
+    }
+    setError(null);
+    setSelectedFile(file);
+  };
 
   const handleFileSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!selectedFile) return;
+    if (selectedFile.size > MAX_FILE_SIZE_BYTES) {
+      const sizeMb = (selectedFile.size / (1024 * 1024)).toFixed(1);
+      setError(
+        `Tệp "${selectedFile.name}" có dung lượng ${sizeMb} MB, vượt quá giới hạn tối đa ${MAX_FILE_SIZE_MB} MB.`
+      );
+      return;
+    }
     setError(null);
     setSubmitting(true);
     try {
       await onUploadFile(selectedFile, language, title);
       setSelectedFile(null);
       setTitle("");
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Không thể tải tài liệu.");
     } finally {
@@ -67,22 +104,38 @@ export function DocumentsPage({
     }
   };
 
+  const handleDelete = async (docId: number) => {
+    if (deletingId !== null) return;
+    setListError(null);
+    setDeletingId(docId);
+    try {
+      await onDeleteDocument(docId);
+    } catch (err) {
+      setListError(err instanceof Error ? err.message : "Không thể xoá tài liệu.");
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
   return (
     <div className="space-y-8">
-      <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
           <div>
             <h2 className="text-lg font-semibold text-slate-900">
               Nhập tài liệu để lọc từ vựng
             </h2>
             <p className="text-sm text-slate-500">
-              Hỗ trợ PDF, DOCX, phụ đề SRT, TXT/MD hoặc dán trực tiếp đoạn văn bản.
+              Hỗ trợ PDF, DOCX, phụ đề SRT, TXT/MD (tối đa {MAX_FILE_SIZE_MB} MB) hoặc dán trực tiếp đoạn văn bản.
             </p>
           </div>
           <div className="flex items-center gap-2 rounded-lg bg-slate-100 p-1">
             <button
               type="button"
-              onClick={() => setTab("file")}
+              onClick={() => {
+                setTab("file");
+                setError(null);
+              }}
               className={`rounded-md px-3 py-1.5 text-sm font-medium transition ${
                 tab === "file"
                   ? "bg-white text-slate-900 shadow-sm"
@@ -93,7 +146,10 @@ export function DocumentsPage({
             </button>
             <button
               type="button"
-              onClick={() => setTab("paste")}
+              onClick={() => {
+                setTab("paste");
+                setError(null);
+              }}
               className={`rounded-md px-3 py-1.5 text-sm font-medium transition ${
                 tab === "paste"
                   ? "bg-white text-slate-900 shadow-sm"
@@ -153,29 +209,34 @@ export function DocumentsPage({
               onDrop={(e) => {
                 e.preventDefault();
                 setDragging(false);
-                const file = e.dataTransfer.files?.[0];
-                if (file) setSelectedFile(file);
+                const file = e.dataTransfer.files?.[0] ?? null;
+                validateAndSetFile(file);
               }}
-              className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed p-8 text-center transition ${
+              className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed p-6 text-center transition sm:p-8 ${
                 dragging
                   ? "border-indigo-500 bg-indigo-50/50"
                   : "border-slate-300 bg-slate-50/60 hover:border-indigo-400"
               }`}
             >
               <Upload className="h-8 w-8 text-indigo-500" />
-              <p className="mt-2 text-sm font-medium text-slate-800">
+              <p className="mt-2 break-all text-sm font-medium text-slate-800">
                 {selectedFile
-                  ? `Đã chọn: ${selectedFile.name} (${Math.round(selectedFile.size / 1024)} KB)`
+                  ? `Đã chọn: ${selectedFile.name} (${
+                      selectedFile.size >= 1024 * 1024
+                        ? `${(selectedFile.size / (1024 * 1024)).toFixed(2)} MB`
+                        : `${Math.max(1, Math.round(selectedFile.size / 1024))} KB`
+                    })`
                   : "Kéo thả file vào đây hoặc bấm để chọn"}
               </p>
               <p className="mt-1 text-xs text-slate-500">
-                Định dạng hỗ trợ: .pdf, .docx, .srt, .txt, .md
+                Định dạng hỗ trợ: .pdf, .docx, .srt, .txt, .md · Tối đa {MAX_FILE_SIZE_MB} MB
               </p>
               <input
+                ref={fileInputRef}
                 type="file"
                 accept=".pdf,.docx,.srt,.txt,.md"
                 className="hidden"
-                onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
+                onChange={(e) => validateAndSetFile(e.target.files?.[0] ?? null)}
               />
             </label>
 
@@ -183,7 +244,7 @@ export function DocumentsPage({
               <button
                 type="submit"
                 disabled={!selectedFile || submitting}
-                className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+                className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
               >
                 <Sparkles className="h-4 w-4" />
                 {submitting ? "Đang phân tích & lọc từ..." : "Tải lên & Lọc từ vựng"}
@@ -196,14 +257,14 @@ export function DocumentsPage({
               rows={6}
               value={pasteText}
               onChange={(e) => setPasteText(e.target.value)}
-              placeholder="Dán bài báo, đoạn sách, transcript bài giảng tiếng Anh vào đây..."
+              placeholder="Dán bài báo, đoạn sách, transcript bài giảng ngoại ngữ (tiếng Anh, tiếng Nga...) vào đây..."
               className="w-full rounded-xl border border-slate-300 p-3 text-sm focus:border-indigo-500 focus:outline-none"
             />
             <div className="flex justify-end">
               <button
                 type="submit"
                 disabled={pasteText.trim().length < 10 || submitting}
-                className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+                className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
               >
                 <Sparkles className="h-4 w-4" />
                 {submitting ? "Đang phân tích..." : "Trích xuất từ vựng"}
@@ -214,24 +275,39 @@ export function DocumentsPage({
       </section>
 
       <section className="space-y-4">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <h3 className="text-base font-semibold text-slate-900">
             Tài liệu đã nhập ({documents.length})
           </h3>
+          <button
+            type="button"
+            onClick={() => void onRefresh()}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            Làm mới
+          </button>
         </div>
+
+        {listError && (
+          <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+            {listError}
+          </div>
+        )}
 
         {loading ? (
           <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
             Đang tải danh sách tài liệu...
           </div>
         ) : documents.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center">
+          <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center sm:p-10">
             <BookOpen className="mx-auto h-9 w-9 text-slate-400" />
             <p className="mt-2 text-sm font-medium text-slate-700">
               Chưa có tài liệu nào
             </p>
             <p className="mt-1 text-xs text-slate-500">
-              Hãy tải một file PDF/DOCX/TXT hoặc dán một đoạn văn tiếng Anh ở trên để bắt đầu.
+              Hãy tải một file PDF/DOCX/TXT hoặc dán một đoạn văn ngoại ngữ ở trên để bắt đầu.
             </p>
           </div>
         ) : (
@@ -239,19 +315,19 @@ export function DocumentsPage({
             {documents.map((doc) => (
               <div
                 key={doc.id}
-                className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-5 shadow-sm transition hover:border-indigo-300"
+                className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-4 shadow-sm transition hover:border-indigo-300 sm:p-5"
               >
                 <div>
                   <div className="flex items-start justify-between gap-3">
-                    <div className="flex items-start gap-3">
-                      <div className="rounded-lg bg-indigo-50 p-2 text-indigo-600">
+                    <div className="flex min-w-0 items-start gap-3">
+                      <div className="shrink-0 rounded-lg bg-indigo-50 p-2 text-indigo-600">
                         <FileText className="h-5 w-5" />
                       </div>
-                      <div>
+                      <div className="min-w-0">
                         <h4 className="font-semibold text-slate-900 line-clamp-1">
                           {doc.title}
                         </h4>
-                        <p className="text-xs text-slate-500">
+                        <p className="break-all text-xs text-slate-500">
                           {doc.filename} · {doc.source_type.toUpperCase()} · {doc.language.toUpperCase()} ·{" "}
                           {doc.word_count.toLocaleString()} từ
                         </p>
@@ -259,9 +335,10 @@ export function DocumentsPage({
                     </div>
                     <button
                       type="button"
-                      onClick={() => onDeleteDocument(doc.id)}
+                      disabled={deletingId === doc.id}
+                      onClick={() => void handleDelete(doc.id)}
                       title="Xoá tài liệu"
-                      className="rounded-md p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600"
+                      className="shrink-0 rounded-md p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 disabled:opacity-40"
                     >
                       <Trash2 className="h-4 w-4" />
                     </button>

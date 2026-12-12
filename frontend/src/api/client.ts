@@ -2,10 +2,12 @@ import type {
   DocumentDetail,
   DocumentSummary,
   DueQueueResponse,
+  QuizResponse,
   SettingsOut,
   SrsStats,
   VocabBankItem,
   VocabStatus,
+  VocabUpdatePayload,
 } from "../types";
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
@@ -134,8 +136,25 @@ export const api = {
     return request<VocabBankItem[]>(`/api/vocab${query ? `?${query}` : ""}`);
   },
 
+  updateVocab(vocabId: number, payload: VocabUpdatePayload): Promise<VocabBankItem> {
+    return request<VocabBankItem>(`/api/vocab/${vocabId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
   getDueCards(limit = 30): Promise<DueQueueResponse> {
     return request<DueQueueResponse>(`/api/srs/due?limit=${limit}`);
+  },
+
+  getQuiz(limit = 10, documentId?: number): Promise<QuizResponse> {
+    const qs = new URLSearchParams();
+    qs.set("limit", String(limit));
+    if (documentId !== undefined) {
+      qs.set("document_id", String(documentId));
+    }
+    return request<QuizResponse>(`/api/srs/quiz?${qs.toString()}`);
   },
 
   reviewCard(payload: {

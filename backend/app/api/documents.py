@@ -21,6 +21,7 @@ from app.services.nlp.extractor import ingest_parsed_document
 from app.services.parsers.extract_text import ParsedDocument, ParsedPage, parse_document
 
 router = APIRouter(prefix="/api/documents", tags=["documents"])
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 
 
 def _safe_json_list(raw: str) -> list[str]:
@@ -73,9 +74,19 @@ async def upload_document(
     title: str = Form(""),
     db: Session = Depends(get_db),
 ):
+    if file.size is not None and file.size > MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail="File tải lên vượt quá giới hạn tối đa 20MB.",
+        )
     content = await file.read()
     if not content:
         raise HTTPException(status_code=400, detail="File tải lên bị trống.")
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail="File tải lên vượt quá giới hạn tối đa 20MB.",
+        )
     filename = file.filename or "document.txt"
     try:
         parsed = parse_document(filename, content)
