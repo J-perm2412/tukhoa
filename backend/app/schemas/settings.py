@@ -1,3 +1,4 @@
+from typing import Literal
 from pydantic import BaseModel, Field
 
 
@@ -23,10 +24,10 @@ class SettingsOut(BaseModel):
 
 
 class SettingsUpdate(BaseModel):
-    llm_provider: str | None = None
+    llm_provider: Literal["fallback", "gemini", "openai"] | None = None
     llm_model: str | None = None
     openai_base_url: str | None = None
     gemini_api_key: str | None = None
     openai_api_key: str | None = None
-    default_min_cefr: str | None = None
+    default_min_cefr: Literal["A1", "A2", "B1", "B2", "C1", "C2"] | None = None
     daily_new_limit: int | None = Field(default=None, ge=1, le=200)

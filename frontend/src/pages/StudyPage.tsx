@@ -109,7 +109,9 @@ export function StudyPage({ onGoDocuments }: Props) {
   }, [loadQueue]);
 
   useEffect(() => {
-    if (mode === "quiz" && !quizInitialized) {
+    if (mode === "fsrs") {
+      shownAtRef.current = Date.now();
+    } else if (!quizInitialized) {
       void loadQuiz();
     }
   }, [mode, quizInitialized, loadQuiz]);
@@ -175,9 +177,16 @@ export function StudyPage({ onGoDocuments }: Props) {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (document.querySelector('[role="dialog"]') !== null) {
+        return;
+      }
       const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === "SELECT" || target.isContentEditable)) {
+        return;
+      }
       const isTyping =
-        target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA");
+        target !== null &&
+        (target.tagName === "INPUT" || target.tagName === "TEXTAREA");
 
       if (mode === "fsrs") {
         if (!current) return;
@@ -641,9 +650,13 @@ export function StudyPage({ onGoDocuments }: Props) {
           const expectedCloze = (
             current.prompt.surface_form || current.display_form
           ).trim();
+          const normalizeCloze = (val: string) => {
+            const lower = val.trim().toLowerCase();
+            return current.language === "ru" ? lower.replace(/ё/g, "е") : lower;
+          };
           const clozeMatched =
             clozeInput.trim().length > 0 &&
-            clozeInput.trim().toLowerCase() === expectedCloze.toLowerCase();
+            normalizeCloze(clozeInput) === normalizeCloze(expectedCloze);
 
           return (
             <div className="mx-auto max-w-2xl space-y-5">
@@ -788,6 +801,8 @@ export function StudyPage({ onGoDocuments }: Props) {
                               current.language
                             )
                           }
+                          aria-label="Nghe phát âm"
+                          title="Nghe phát âm"
                           className="rounded-full bg-white p-1.5 text-emerald-700 shadow-sm hover:bg-emerald-100"
                         >
                           <Volume2 className="h-4 w-4" />

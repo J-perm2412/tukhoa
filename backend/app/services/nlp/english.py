@@ -10,7 +10,9 @@ _EN_ABBREV_RE = re.compile(
     re.IGNORECASE,
 )
 _EN_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+(?=[\"'(\[]?[A-Z0-9])")
-_EN_TOKEN_RE = re.compile(r"\b[A-Za-z]{3,}(?:-[A-Za-z]{2,})?\b")
+_EN_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z])(?<![A-Za-z]['’])[A-Za-z]{3,}(?:-[A-Za-z]{2,})?(?![A-Za-z])(?!['’][A-Za-z])"
+)
 
 _EN_STOPWORDS = {
     "the", "and", "for", "that", "this", "with", "you", "not", "are", "from",

@@ -1,5 +1,8 @@
+import asyncio
 import hashlib
+import os
 from pathlib import Path
+import uuid
 import edge_tts
 
 from app.config import get_settings
@@ -19,6 +22,18 @@ async def ensure_vocab_audio(lemma: str, language: str) -> Path:
     if target_path.exists() and target_path.stat().st_size > 0:
         return target_path
 
+    tmp_path = lang_dir / f".{digest}.{uuid.uuid4().hex}.tmp.mp3"
     communicate = edge_tts.Communicate(lemma, adapter.tts_voice)
-    await communicate.save(str(target_path))
-    return target_path
+    try:
+        await asyncio.wait_for(communicate.save(str(tmp_path)), timeout=15.0)
+        if not tmp_path.exists() or tmp_path.stat().st_size == 0:
+            raise RuntimeError("Edge-TTS trả về file âm thanh rỗng.")
+        os.replace(tmp_path, target_path)
+        return target_path
+    except Exception:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        raise

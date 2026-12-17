@@ -37,7 +37,6 @@ def get_effective_settings(db: Session) -> EffectiveSettings:
         rows.get("openai_base_url", env.openai_base_url).strip()
         or "https://api.openai.com/v1"
     )
-    llm_model = rows.get("llm_model", env.llm_model).strip() or "gemini-3.5-flash-lite"
     default_min_cefr = rows.get("default_min_cefr", env.default_min_cefr).strip() or "B1"
 
     try:
@@ -51,6 +50,16 @@ def get_effective_settings(db: Session) -> EffectiveSettings:
             provider = "gemini"
         elif openai_key:
             provider = "openai"
+
+    default_model = "gpt-4o-mini" if provider == "openai" else "gemini-3.5-flash-lite"
+    if "llm_model" in rows:
+        llm_model = rows["llm_model"].strip() or default_model
+    else:
+        env_model = env.llm_model.strip()
+        if provider == "openai" and env_model == "gemini-3.5-flash-lite":
+            llm_model = default_model
+        else:
+            llm_model = env_model or default_model
 
     return EffectiveSettings(
         llm_provider=provider,

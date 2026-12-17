@@ -27,7 +27,6 @@ from app.schemas.srs import (
 )
 from app.services.nlp.registry import get_adapter
 from app.services.settings_service import get_effective_settings
-from app.services.srs.cards import _pick_occurrence_for_vocab
 from app.services.srs.scheduler import format_interval_vi, preview_intervals, review_card
 
 router = APIRouter(prefix="/api/srs", tags=["srs"])
@@ -193,6 +192,7 @@ def submit_review(payload: SrsReviewRequest, db: Session = Depends(get_db)):
 
     now = datetime.now(timezone.utc)
     fsrs_dict = _safe_json(card.fsrs_card_json, {})
+    was_review = card.state == "Review"
     updated_dict, next_due, next_state, log_dict = review_card(
         fsrs_dict,
         rating=payload.rating,
@@ -204,7 +204,7 @@ def submit_review(payload: SrsReviewRequest, db: Session = Depends(get_db)):
     card.due_at = next_due
     card.state = next_state
     card.reps += 1
-    if payload.rating == 1 and card.reps > 1:
+    if payload.rating == 1 and was_review:
         card.lapses += 1
 
     db.add(
@@ -228,10 +228,23 @@ def submit_review(payload: SrsReviewRequest, db: Session = Depends(get_db)):
     )
 
 
+def _match_answer_casing(word: str, correct_answer: str) -> str:
+    """Match sentence-start capitalization when correct_answer is Title-cased."""
+    if (
+        word
+        and len(correct_answer) >= 2
+        and correct_answer[0].isupper()
+        and correct_answer[1:].islower()
+        and word[0].islower()
+    ):
+        return word[0].upper() + word[1:]
+    return word
+
+
 def _pick_distractors(
     vocab: VocabItem,
     correct_answer: str,
-    pool_by_lang: dict[str, list[VocabItem]],
+    pool_by_lang: dict[str, list[tuple[int, str]]],
 ) -> list[str]:
     """Choose 3 distinct same-language distractor words from DB, topping up from curated fallback."""
     excluded = {
@@ -243,11 +256,13 @@ def _pick_distractors(
     seen_lower = set(excluded)
 
     same_lang_candidates = [
-        item for item in pool_by_lang.get(vocab.language, []) if item.id != vocab.id
+        (vid, display_form)
+        for vid, display_form in pool_by_lang.get(vocab.language, [])
+        if vid != vocab.id
     ]
     random.shuffle(same_lang_candidates)
-    for cand in same_lang_candidates:
-        word = cand.display_form.strip()
+    for _, display_form in same_lang_candidates:
+        word = _match_answer_casing(display_form.strip(), correct_answer)
         if word and word.lower() not in seen_lower:
             seen_lower.add(word.lower())
             distractors.append(word)
@@ -258,7 +273,8 @@ def _pick_distractors(
         _FALLBACK_DISTRACTORS.get(vocab.language, _DEFAULT_FALLBACK_DISTRACTORS)
     )
     random.shuffle(fallback_pool)
-    for word in fallback_pool:
+    for raw_word in fallback_pool:
+        word = _match_answer_casing(raw_word, correct_answer)
         if word.lower() not in seen_lower:
             seen_lower.add(word.lower())
             distractors.append(word)
@@ -348,16 +364,35 @@ def get_srs_quiz(
         ).all()
         candidates = [(v, occ, sent) for v, occ, sent in rows]
     else:
-        learning_vocabs = db.scalars(
-            select(VocabItem)
-            .join(UserVocabState, UserVocabState.vocab_id == VocabItem.id)
-            .where(UserVocabState.status == "learning")
-            .order_by(VocabItem.updated_at.desc(), VocabItem.id.desc())
-        ).all()
+        learning_vocabs = list(
+            db.scalars(
+                select(VocabItem)
+                .join(UserVocabState, UserVocabState.vocab_id == VocabItem.id)
+                .where(UserVocabState.status == "learning")
+                .order_by(VocabItem.updated_at.desc(), VocabItem.id.desc())
+            ).all()
+        )
+        best_by_vocab: dict[int, tuple[VocabOccurrence, DocumentSentence]] = {}
+        learning_ids = [v.id for v in learning_vocabs]
+        for i in range(0, len(learning_ids), 400):
+            chunk = learning_ids[i : i + 400]
+            occ_rows = db.execute(
+                select(VocabOccurrence, DocumentSentence)
+                .join(DocumentSentence, VocabOccurrence.sentence_id == DocumentSentence.id)
+                .where(VocabOccurrence.vocab_id.in_(chunk))
+                .order_by(
+                    VocabOccurrence.priority_score.desc(),
+                    VocabOccurrence.id.desc(),
+                )
+            ).all()
+            for occ, sent in occ_rows:
+                if occ.vocab_id not in best_by_vocab and sent.text.strip():
+                    best_by_vocab[occ.vocab_id] = (occ, sent)
+
         for vocab in learning_vocabs:
-            occ, sent = _pick_occurrence_for_vocab(db, vocab.id)
-            if occ is not None and sent is not None and sent.text.strip():
-                candidates.append((vocab, occ, sent))
+            pair = best_by_vocab.get(vocab.id)
+            if pair is not None:
+                candidates.append((vocab, pair[0], pair[1]))
 
     if not candidates:
         return QuizResponse(total=0, questions=[])
@@ -369,11 +404,15 @@ def get_srs_quiz(
         random.shuffle(selected)
 
     languages_needed = {v.language for v, _, _ in selected}
-    pool_by_lang: dict[str, list[VocabItem]] = {}
-    for lang in languages_needed:
-        pool_by_lang[lang] = list(
-            db.scalars(select(VocabItem).where(VocabItem.language == lang)).all()
-        )
+    pool_by_lang: dict[str, list[tuple[int, str]]] = {lang: [] for lang in languages_needed}
+    if languages_needed:
+        pool_rows = db.execute(
+            select(VocabItem.language, VocabItem.id, VocabItem.display_form).where(
+                VocabItem.language.in_(languages_needed)
+            )
+        ).all()
+        for lang, vid, display_form in pool_rows:
+            pool_by_lang[lang].append((int(vid), str(display_form)))
 
     questions: list[QuizQuestionOut] = []
     for vocab, occ, sent in selected:

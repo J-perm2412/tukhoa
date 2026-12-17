@@ -4,6 +4,7 @@ import type { DocumentSummary, LanguageInfo } from "../types";
 
 const MAX_FILE_SIZE_MB = 20;
 const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024;
+const ALLOWED_EXTENSIONS = [".pdf", ".docx", ".srt", ".txt", ".md"];
 
 interface Props {
   documents: DocumentSummary[];
@@ -41,6 +42,18 @@ export function DocumentsPage({
   const validateAndSetFile = (file: File | null) => {
     if (!file) {
       setSelectedFile(null);
+      return;
+    }
+    const dotIdx = file.name.lastIndexOf(".");
+    const ext = dotIdx >= 0 ? file.name.slice(dotIdx).toLowerCase() : "";
+    if (!ALLOWED_EXTENSIONS.includes(ext)) {
+      setError(
+        `Định dạng tệp "${file.name}" không được hỗ trợ. Chỉ chấp nhận: ${ALLOWED_EXTENSIONS.join(", ")}.`
+      );
+      setSelectedFile(null);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
       return;
     }
     if (file.size > MAX_FILE_SIZE_BYTES) {
@@ -104,12 +117,15 @@ export function DocumentsPage({
     }
   };
 
-  const handleDelete = async (docId: number) => {
+  const handleDelete = async (doc: DocumentSummary) => {
     if (deletingId !== null) return;
+    if (!window.confirm(`Bạn có chắc chắn muốn xoá tài liệu "${doc.title}"?`)) {
+      return;
+    }
     setListError(null);
-    setDeletingId(docId);
+    setDeletingId(doc.id);
     try {
-      await onDeleteDocument(docId);
+      await onDeleteDocument(doc.id);
     } catch (err) {
       setListError(err instanceof Error ? err.message : "Không thể xoá tài liệu.");
     } finally {
@@ -336,8 +352,9 @@ export function DocumentsPage({
                     <button
                       type="button"
                       disabled={deletingId === doc.id}
-                      onClick={() => void handleDelete(doc.id)}
+                      onClick={() => void handleDelete(doc)}
                       title="Xoá tài liệu"
+                      aria-label="Xoá tài liệu"
                       className="shrink-0 rounded-md p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 disabled:opacity-40"
                     >
                       <Trash2 className="h-4 w-4" />

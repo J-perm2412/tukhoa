@@ -16,7 +16,7 @@ export function SettingsModal({ settings, onClose, onSaved }: Props) {
   const [geminiKey, setGeminiKey] = useState("");
   const [openaiKey, setOpenaiKey] = useState("");
   const [minCefr, setMinCefr] = useState(settings.default_min_cefr);
-  const [dailyLimit, setDailyLimit] = useState(settings.daily_new_limit);
+  const [dailyLimit, setDailyLimit] = useState(String(settings.daily_new_limit));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -32,6 +32,13 @@ export function SettingsModal({ settings, onClose, onSaved }: Props) {
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    const trimmedLimit = dailyLimit.trim();
+    const parsedLimit = Number.parseInt(trimmedLimit, 10);
+    if (!trimmedLimit || !/^\d+$/.test(trimmedLimit) || Number.isNaN(parsedLimit)) {
+      setError("Thẻ mới / ngày phải là số nguyên từ 1 đến 200.");
+      return;
+    }
+    const clampedLimit = Math.max(1, Math.min(200, parsedLimit));
     setSaving(true);
     setError(null);
     try {
@@ -40,7 +47,7 @@ export function SettingsModal({ settings, onClose, onSaved }: Props) {
         llm_model: model.trim(),
         openai_base_url: baseUrl.trim(),
         default_min_cefr: minCefr,
-        daily_new_limit: dailyLimit,
+        daily_new_limit: clampedLimit,
       };
       if (geminiKey.trim()) payload.gemini_api_key = geminiKey.trim();
       if (openaiKey.trim()) payload.openai_api_key = openaiKey.trim();
@@ -56,7 +63,11 @@ export function SettingsModal({ settings, onClose, onSaved }: Props) {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-3 sm:p-4">
-      <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-5 shadow-xl sm:p-6">
+      <div
+        role="dialog"
+        aria-modal="true"
+        className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-5 shadow-xl sm:p-6"
+      >
         <div className="flex items-center justify-between border-b border-slate-100 pb-3">
           <h2 className="text-lg font-bold text-slate-900">
             Cài đặt AI & Lộ trình học
@@ -64,6 +75,7 @@ export function SettingsModal({ settings, onClose, onSaved }: Props) {
           <button
             type="button"
             onClick={onClose}
+            aria-label="Đóng"
             className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
           >
             <X className="h-5 w-5" />
@@ -207,7 +219,7 @@ export function SettingsModal({ settings, onClose, onSaved }: Props) {
                 min={1}
                 max={200}
                 value={dailyLimit}
-                onChange={(e) => setDailyLimit(Number(e.target.value) || 20)}
+                onChange={(e) => setDailyLimit(e.target.value)}
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </div>

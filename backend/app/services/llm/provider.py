@@ -1,7 +1,11 @@
+import asyncio
 from dataclasses import dataclass, field
 import json
 import re
 import httpx
+
+
+_RETRYABLE_STATUS_CODES = {429, 502, 503, 504}
 
 
 @dataclass
@@ -60,7 +64,20 @@ def _extract_json_object(raw: str) -> dict:
     if text.startswith("```"):
         text = re.sub(r"^```(?:json)?\s*", "", text)
         text = re.sub(r"\s*```$", "", text)
-    return json.loads(text)
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, dict):
+            return parsed
+    except json.JSONDecodeError:
+        pass
+
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end > start:
+        parsed = json.loads(text[start : end + 1])
+        if isinstance(parsed, dict):
+            return parsed
+    raise ValueError("LLM không trả về đối tượng JSON hợp lệ.")
 
 
 def _parse_results(data: dict, inputs: list[EnrichInput]) -> list[EnrichResult]:
@@ -73,7 +90,13 @@ def _parse_results(data: dict, inputs: list[EnrichInput]) -> list[EnrichResult]:
     for entry in raw_items:
         if not isinstance(entry, dict):
             continue
-        vid = entry.get("vocab_id")
+        raw_vid = entry.get("vocab_id")
+        if isinstance(raw_vid, bool):
+            continue
+        try:
+            vid = int(raw_vid)
+        except (TypeError, ValueError):
+            continue
         if vid not in by_id:
             continue
         collocs = entry.get("collocations")
@@ -84,7 +107,7 @@ def _parse_results(data: dict, inputs: list[EnrichInput]) -> list[EnrichResult]:
             gmeta = {}
         results.append(
             EnrichResult(
-                vocab_id=int(vid),
+                vocab_id=vid,
                 pos=str(entry.get("pos") or "").strip(),
                 ipa=str(entry.get("ipa") or "").strip(),
                 meaning_vi=str(entry.get("meaning_vi") or "").strip(),
@@ -124,6 +147,60 @@ class FallbackProvider:
         return results
 
 
+async def _post_with_retry(
+    url: str,
+    *,
+    headers: dict[str, str],
+    payload: dict,
+    max_retries: int = 2,
+    base_delay: float = 0.4,
+) -> httpx.Response:
+    """POST JSON with bounded exponential-backoff retry on transient HTTP/timeout errors."""
+    last_exc: Exception | None = None
+    async with httpx.AsyncClient(timeout=60.0) as client:
+        for attempt in range(max_retries + 1):
+            try:
+                resp = await client.post(url, headers=headers, json=payload)
+            except httpx.TimeoutException as exc:
+                last_exc = exc
+                if attempt < max_retries:
+                    await asyncio.sleep(base_delay * (2**attempt))
+                    continue
+                raise RuntimeError(f"Hết thời gian chờ phản hồi từ LLM: {exc}") from exc
+
+            status_code = getattr(resp, "status_code", None)
+            if isinstance(status_code, int) and status_code >= 400:
+                snippet = (getattr(resp, "text", "") or "").strip()[:300]
+                if status_code in _RETRYABLE_STATUS_CODES and attempt < max_retries:
+                    last_exc = RuntimeError(f"HTTP {status_code}: {snippet}")
+                    await asyncio.sleep(base_delay * (2**attempt))
+                    continue
+                raise RuntimeError(
+                    f"LLM API trả về HTTP {status_code}"
+                    + (f": {snippet}" if snippet else "")
+                )
+
+            try:
+                resp.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                code = exc.response.status_code if exc.response is not None else None
+                snippet = (
+                    (exc.response.text or "") if exc.response is not None else ""
+                ).strip()[:300]
+                if code in _RETRYABLE_STATUS_CODES and attempt < max_retries:
+                    last_exc = exc
+                    await asyncio.sleep(base_delay * (2**attempt))
+                    continue
+                raise RuntimeError(
+                    f"LLM API trả về HTTP {code}"
+                    + (f": {snippet}" if snippet else "")
+                ) from exc
+
+            return resp
+
+    raise RuntimeError(f"Không thể gọi LLM API: {last_exc}")
+
+
 class GeminiProvider:
     name = "gemini"
 
@@ -146,16 +223,15 @@ class GeminiProvider:
                 "responseMimeType": "application/json",
             },
         }
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            resp = await client.post(url, headers=headers, json=payload)
-            resp.raise_for_status()
-            body = resp.json()
+        resp = await _post_with_retry(url, headers=headers, payload=payload)
+        body = resp.json()
 
         candidates = body.get("candidates") or []
         if not candidates:
             raise ValueError("Gemini không trả về nội dung.")
-        parts = candidates[0].get("content", {}).get("parts") or []
-        text = "".join(str(p.get("text", "")) for p in parts)
+        content = candidates[0].get("content") if isinstance(candidates[0], dict) else {}
+        parts = (content or {}).get("parts") or []
+        text = "".join(str(p.get("text", "")) for p in parts if isinstance(p, dict))
         parsed = _extract_json_object(text)
         return _parse_results(parsed, items)
 
@@ -188,15 +264,26 @@ class OpenAIProvider:
                 {"role": "user", "content": _build_batch_prompt(items)},
             ],
         }
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            resp = await client.post(url, headers=headers, json=payload)
-            resp.raise_for_status()
-            body = resp.json()
+        resp = await _post_with_retry(url, headers=headers, payload=payload)
+        body = resp.json()
 
         choices = body.get("choices") or []
         if not choices:
             raise ValueError("OpenAI-compatible endpoint không trả về lựa chọn nào.")
-        text = choices[0]["message"]["content"]
+        first_choice = choices[0] if isinstance(choices[0], dict) else {}
+        message = first_choice.get("message") if isinstance(first_choice, dict) else None
+        raw_content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(raw_content, list):
+            text = "".join(
+                str(part.get("text", "")) if isinstance(part, dict) else str(part)
+                for part in raw_content
+            )
+        elif raw_content is None:
+            text = ""
+        else:
+            text = str(raw_content)
+        if not text.strip():
+            raise ValueError("OpenAI-compatible endpoint trả về nội dung rỗng.")
         parsed = _extract_json_object(text)
         return _parse_results(parsed, items)
 

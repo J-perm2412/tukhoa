@@ -22,6 +22,7 @@ from app.services.parsers.extract_text import ParsedDocument, ParsedPage, parse_
 
 router = APIRouter(prefix="/api/documents", tags=["documents"])
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+UPLOAD_CHUNK_BYTES = 1024 * 1024
 
 
 def _safe_json_list(raw: str) -> list[str]:
@@ -79,17 +80,25 @@ async def upload_document(
             status_code=413,
             detail="File tải lên vượt quá giới hạn tối đa 20MB.",
         )
-    content = await file.read()
+    chunks: list[bytes] = []
+    total_bytes = 0
+    while True:
+        chunk = await file.read(UPLOAD_CHUNK_BYTES)
+        if not chunk:
+            break
+        total_bytes += len(chunk)
+        if total_bytes > MAX_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail="File tải lên vượt quá giới hạn tối đa 20MB.",
+            )
+        chunks.append(chunk)
+    content = b"".join(chunks)
     if not content:
         raise HTTPException(status_code=400, detail="File tải lên bị trống.")
-    if len(content) > MAX_UPLOAD_BYTES:
-        raise HTTPException(
-            status_code=413,
-            detail="File tải lên vượt quá giới hạn tối đa 20MB.",
-        )
     filename = file.filename or "document.txt"
     try:
-        parsed = parse_document(filename, content)
+        parsed = parse_document(filename, content, language=language)
         doc = ingest_parsed_document(
             db,
             title=title.strip() or filename.rsplit(".", 1)[0],

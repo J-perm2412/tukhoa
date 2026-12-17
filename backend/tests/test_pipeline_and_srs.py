@@ -19,9 +19,18 @@ from app.services.llm.provider import (
     EnrichInput,
     GeminiProvider,
     OpenAIProvider,
+    _extract_json_object,
+    _parse_results,
 )
 from app.services.nlp.registry import get_adapter
 from app.services.parsers.extract_text import parse_document
+from app.services.srs.scheduler import (
+    create_initial_card_state,
+    format_interval_vi,
+    preview_intervals,
+    review_card,
+)
+from app.services.tts.audio import ensure_vocab_audio
 
 
 @pytest.fixture()
@@ -501,3 +510,327 @@ def test_russian_enabled_ingestion_and_cloze(client: TestClient):
         assert q["language"] == "ru"
         assert len(q["options"]) == 4
         assert q["correct_answer"] in q["options"]
+
+
+def test_fsrs_lapse_only_on_review_state(tmp_path: Path):
+    db_path = tmp_path / "lapse_test.db"
+    engine = create_engine(
+        f"sqlite:///{db_path.as_posix()}",
+        connect_args={"check_same_thread": False},
+        future=True,
+    )
+    SessionLocal = sessionmaker(
+        bind=engine, autoflush=False, autocommit=False, expire_on_commit=False
+    )
+    Base.metadata.create_all(bind=engine)
+    app = create_app()
+
+    def override_get_db():
+        db = SessionLocal()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+
+    now_utc = datetime.now(timezone.utc)
+    with SessionLocal() as db:
+        vocab = VocabItem(
+            language="en",
+            lemma="ephemeral",
+            display_form="ephemeral",
+            cefr_level="C1",
+            zipf_score=3.1,
+        )
+        db.add(vocab)
+        db.flush()
+        db.add(UserVocabState(vocab_id=vocab.id, status="learning"))
+
+        # Card still in Learning (reps=1, state="Learning")
+        learning_card = SrsCard(
+            vocab_id=vocab.id,
+            card_type="flashcard",
+            prompt_json="{}",
+            answer_json="{}",
+            fsrs_card_json=json.dumps(create_initial_card_state(now_utc)),
+            due_at=now_utc,
+            state="Learning",
+            reps=1,
+            lapses=0,
+        )
+        # Card in Review (state="Review")
+        review_state_dict, _, _, _ = review_card(create_initial_card_state(now_utc), 4, now=now_utc)
+        review_card_row = SrsCard(
+            vocab_id=vocab.id,
+            card_type="cloze",
+            prompt_json="{}",
+            answer_json="{}",
+            fsrs_card_json=json.dumps(review_state_dict),
+            due_at=now_utc,
+            state="Review",
+            reps=2,
+            lapses=0,
+        )
+        db.add_all([learning_card, review_card_row])
+        db.commit()
+        learning_id = learning_card.id
+        review_id = review_card_row.id
+
+    with TestClient(app) as c:
+        # Rating Again (1) while in Learning must NOT increment lapses
+        res_learning = c.post(
+            "/api/srs/review",
+            json={"card_id": learning_id, "rating": 1, "response_ms": 900},
+        )
+        assert res_learning.status_code == 200
+        assert res_learning.json()["lapses"] == 0
+
+        # Rating Again (1) while in Review MUST increment lapses
+        res_review = c.post(
+            "/api/srs/review",
+            json={"card_id": review_id, "rating": 1, "response_ms": 900},
+        )
+        assert res_review.status_code == 200
+        assert res_review.json()["lapses"] == 1
+
+    Base.metadata.drop_all(bind=engine)
+    engine.dispose()
+
+
+def test_llm_parsing_string_vocab_id_and_transient_retry():
+    inputs = [
+        EnrichInput(
+            vocab_id=42,
+            lemma="mitigate",
+            surface_form="mitigates",
+            language="en",
+            cefr_level="C1",
+            context_sentence="Consistent repetition mitigates cognitive overload.",
+        )
+    ]
+
+    # Leading/trailing prose + string vocab_id
+    prose_wrapped = (
+        'Here is the JSON result:\n{"items": [{"vocab_id": "42", "pos": "verb", '
+        '"meaning_vi": "giảm thiểu"}]}\nHope that helps!'
+    )
+    extracted = _extract_json_object(prose_wrapped)
+    parsed = _parse_results(extracted, inputs)
+    assert len(parsed) == 1
+    assert parsed[0].vocab_id == 42
+    assert parsed[0].meaning_vi == "giảm thiểu"
+
+    class _StatusResp:
+        def __init__(self, status_code: int, payload=None, text: str = ""):
+            self.status_code = status_code
+            self._payload = payload or {}
+            self.text = text
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._payload
+
+    async def _run():
+        import httpx
+
+        # Retry on TimeoutException + 429, then succeed
+        attempts = 0
+
+        async def _flaky_post(*args, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise httpx.ReadTimeout("timed out")
+            if attempts == 2:
+                return _StatusResp(429, text="rate limit exceeded")
+            return _StatusResp(
+                200,
+                payload={"choices": [{"message": {"content": prose_wrapped}}]},
+            )
+
+        openai = OpenAIProvider(api_key="fake-key")
+        with (
+            patch("httpx.AsyncClient.post", new=AsyncMock(side_effect=_flaky_post)),
+            patch("app.services.llm.provider.asyncio.sleep", new=AsyncMock()),
+        ):
+            res = await openai.enrich_batch(inputs)
+            assert attempts == 3
+            assert len(res) == 1
+            assert res[0].vocab_id == 42
+
+        # Non-retryable 400 exposes response snippet
+        with (
+            patch(
+                "httpx.AsyncClient.post",
+                new=AsyncMock(return_value=_StatusResp(400, text="Invalid API key provided")),
+            ),
+            pytest.raises(RuntimeError, match="Invalid API key provided"),
+        ):
+            await openai.enrich_batch(inputs)
+
+        # None content raises clear ValueError instead of TypeError
+        with (
+            patch(
+                "httpx.AsyncClient.post",
+                new=AsyncMock(
+                    return_value=_StatusResp(200, payload={"choices": [{"message": {"content": None}}]})
+                ),
+            ),
+            pytest.raises(ValueError),
+        ):
+            await openai.enrich_batch(inputs)
+
+    asyncio.run(_run())
+
+
+def test_english_tokenizer_skips_contractions_and_possessives():
+    en = get_adapter("en")
+    tokens = en.tokenize("John's team don't think it isn't couldn't 'resilient' well-known.")
+    lowered = {t.lower() for t in tokens}
+    assert "don" not in lowered
+    assert "isn" not in lowered
+    assert "couldn" not in lowered
+    assert "john" not in lowered
+    assert "team" in lowered
+    assert "think" in lowered
+    assert "resilient" in lowered
+    assert "well-known" in lowered
+
+
+def test_corrupt_pdf_docx_and_cp1251_russian(client: TestClient):
+    # Corrupt PDF -> HTTP 400 (not 500)
+    bad_pdf = client.post(
+        "/api/documents/upload",
+        data={"language": "en", "title": "Corrupt PDF"},
+        files={"file": ("broken.pdf", b"%PDF-1.4\nnot-a-valid-pdf-body", "application/pdf")},
+    )
+    assert bad_pdf.status_code == 400
+
+    # Corrupt DOCX -> HTTP 400 (not 500)
+    bad_docx = client.post(
+        "/api/documents/upload",
+        data={"language": "en", "title": "Corrupt DOCX"},
+        files={
+            "file": (
+                "broken.docx",
+                b"not-a-zip-docx",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            )
+        },
+    )
+    assert bad_docx.status_code == 400
+
+    # cp1251 Russian TXT & SRT decoding
+    ru_sentence = "Современная лингвистика изучает сложные контексты и расчёты."
+    cp1251_txt = ru_sentence.encode("cp1251")
+    parsed_ru = parse_document("ru_notes.txt", cp1251_txt, language="ru")
+    assert "Современная лингвистика" in parsed_ru.pages[0].text
+
+    ru_upload = client.post(
+        "/api/documents/upload",
+        data={"language": "ru", "title": "CP1251 Russian"},
+        files={"file": ("ru_cp1251.txt", cp1251_txt, "text/plain")},
+    )
+    assert ru_upload.status_code == 200
+    assert ru_upload.json()["vocab_total"] >= 3
+
+
+def test_quiz_distractor_casing_matches_sentence_start(client: TestClient):
+    # Every target word starts the sentence with Title case
+    doc = client.post(
+        "/api/documents/text",
+        json={
+            "title": "Capitalized Quiz",
+            "text": "Ephemeral moments pass. Resilient learners adapt.",
+            "language": "en",
+        },
+    ).json()
+
+    quiz = client.get(f"/api/srs/quiz?limit=5&document_id={doc['id']}").json()
+    assert quiz["total"] >= 1
+    for q in quiz["questions"]:
+        ans = q["correct_answer"]
+        if len(ans) >= 2 and ans[0].isupper() and ans[1:].islower():
+            assert all(opt[0].isupper() for opt in q["options"])
+
+
+def test_scheduler_corrupt_state_and_naive_due_resilience():
+    now_utc = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
+    naive_due = datetime(2026, 12, 18, 12, 0)  # tz-naive
+
+    assert format_interval_vi(now_utc, naive_due) == "1 ngày"
+
+    previews = preview_intervals({}, now=now_utc)
+    assert set(previews.keys()) == {1, 2, 3, 4}
+
+    updated, next_due, state, _ = review_card({"invalid": "state"}, rating=3, now=now_utc)
+    assert next_due.tzinfo is not None
+    assert state in {"Learning", "Review", "New"}
+    assert "due" in updated
+
+
+def test_settings_literal_validation_and_openai_model_fallback(client: TestClient):
+    bad_provider = client.put("/api/settings", json={"llm_provider": "invalid-provider"})
+    assert bad_provider.status_code == 422
+
+    bad_cefr = client.put("/api/settings", json={"default_min_cefr": "Z9"})
+    assert bad_cefr.status_code == 422
+
+    ok_openai = client.put(
+        "/api/settings",
+        json={"llm_provider": "openai", "llm_model": ""},
+    )
+    assert ok_openai.status_code == 200
+    assert ok_openai.json()["llm_provider"] == "openai"
+    assert ok_openai.json()["llm_model"] == "gpt-4o-mini"
+
+
+def test_tts_atomic_write_and_timeout_cleanup(tmp_path: Path):
+    from app.config import get_settings
+
+    settings = get_settings()
+    orig_audio_dir = settings.audio_dir
+    settings.audio_dir = tmp_path
+
+    class _SlowCommunicate:
+        def __init__(self, text, voice):
+            self.text = text
+            self.voice = voice
+
+        async def save(self, path: str):
+            Path(path).write_bytes(b"partial-bytes")
+            await asyncio.sleep(0.05)
+
+    def _timeout_wait_for(coro, timeout):
+        coro.close()
+        raise asyncio.TimeoutError
+
+    class _FastCommunicate:
+        def __init__(self, text, voice):
+            self.text = text
+            self.voice = voice
+
+        async def save(self, path: str):
+            Path(path).write_bytes(b"fake-mp3-bytes")
+
+    try:
+        with (
+            patch("app.services.tts.audio.edge_tts.Communicate", _SlowCommunicate),
+            patch("app.services.tts.audio.asyncio.wait_for", side_effect=_timeout_wait_for),
+            pytest.raises(asyncio.TimeoutError),
+        ):
+            asyncio.run(ensure_vocab_audio("resilient", "en"))
+
+        lang_dir = tmp_path / "en"
+        assert list(lang_dir.glob("*")) == []
+
+        with patch("app.services.tts.audio.edge_tts.Communicate", _FastCommunicate):
+            audio_path = asyncio.run(ensure_vocab_audio("resilient", "en"))
+        assert audio_path.exists()
+        assert audio_path.read_bytes() == b"fake-mp3-bytes"
+        assert list(lang_dir.glob("*.tmp.mp3")) == []
+    finally:
+        settings.audio_dir = orig_audio_dir

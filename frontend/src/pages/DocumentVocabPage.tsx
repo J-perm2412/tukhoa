@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   Check,
@@ -52,23 +52,39 @@ export function DocumentVocabPage({
   const [banner, setBanner] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [editingVocab, setEditingVocab] = useState<VocabOccurrence | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const requestIdRef = useRef(0);
 
   const loadDetail = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const reqId = ++requestIdRef.current;
+
     setLoading(true);
     setError(null);
     try {
-      const data = await api.getDocumentDetail(documentId, {
-        status: statusFilter,
-        cefr: cefrFilter || undefined,
-        q: search.trim() || undefined,
-        sort,
-      });
+      const data = await api.getDocumentDetail(
+        documentId,
+        {
+          status: statusFilter,
+          cefr: cefrFilter || undefined,
+          q: search.trim() || undefined,
+          sort,
+        },
+        controller.signal
+      );
+      if (reqId !== requestIdRef.current) return;
       setDetail(data);
       setSelectedIds([]);
     } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
+      if (reqId !== requestIdRef.current) return;
       setError(err instanceof Error ? err.message : "Không thể tải chi tiết tài liệu.");
     } finally {
-      setLoading(false);
+      if (reqId === requestIdRef.current) {
+        setLoading(false);
+      }
     }
   }, [documentId, statusFilter, cefrFilter, search, sort]);
 
@@ -76,7 +92,10 @@ export function DocumentVocabPage({
     const timer = setTimeout(() => {
       void loadDetail();
     }, 150);
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      abortRef.current?.abort();
+    };
   }, [loadDetail]);
 
   const toggleId = (id: number) => {
@@ -136,11 +155,12 @@ export function DocumentVocabPage({
     }
   };
 
+  const isLocalOpenAi = /localhost|127\.0\.0\.1/i.test(settings?.openai_base_url ?? "");
   const noAiKey =
     !settings ||
     settings.llm_provider === "fallback" ||
     (settings.llm_provider === "gemini" && !settings.has_gemini_key) ||
-    (settings.llm_provider === "openai" && !settings.has_openai_key);
+    (settings.llm_provider === "openai" && !settings.has_openai_key && !isLocalOpenAi);
 
   return (
     <div className="space-y-5">

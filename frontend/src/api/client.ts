@@ -10,6 +10,17 @@ import type {
   VocabUpdatePayload,
 } from "../types";
 
+const ENRICH_CHUNK_SIZE = 100;
+const TRIAGE_CHUNK_SIZE = 500;
+
+function chunkIds(ids: number[], size: number): number[][] {
+  const chunks: number[][] = [];
+  for (let i = 0; i < ids.length; i += size) {
+    chunks.push(ids.slice(i, i + size));
+  }
+  return chunks;
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
   if (!res.ok) {
@@ -79,7 +90,8 @@ export const api = {
 
   getDocumentDetail(
     id: number,
-    params?: { status?: string; cefr?: string; q?: string; sort?: string }
+    params?: { status?: string; cefr?: string; q?: string; sort?: string },
+    signal?: AbortSignal
   ): Promise<DocumentDetail> {
     const qs = new URLSearchParams();
     if (params?.status) qs.set("status", params.status);
@@ -87,7 +99,9 @@ export const api = {
     if (params?.q) qs.set("q", params.q);
     if (params?.sort) qs.set("sort", params.sort);
     const query = qs.toString();
-    return request<DocumentDetail>(`/api/documents/${id}${query ? `?${query}` : ""}`);
+    return request<DocumentDetail>(`/api/documents/${id}${query ? `?${query}` : ""}`, {
+      signal,
+    });
   },
 
   deleteDocument(id: number): Promise<{ deleted: boolean }> {
@@ -96,44 +110,97 @@ export const api = {
     });
   },
 
-  enrichVocab(vocab_ids: number[], document_id?: number): Promise<{
+  async enrichVocab(vocab_ids: number[], document_id?: number): Promise<{
     enriched_count: number;
     provider_used: string;
     items: VocabBankItem[];
     warning: string | null;
   }> {
-    return request("/api/vocab/enrich", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ vocab_ids, document_id }),
-    });
+    if (vocab_ids.length === 0) {
+      return {
+        enriched_count: 0,
+        provider_used: "fallback",
+        items: [],
+        warning: null,
+      };
+    }
+
+    let enriched_count = 0;
+    let provider_used = "fallback";
+    const items: VocabBankItem[] = [];
+    let warning: string | null = null;
+
+    for (const chunk of chunkIds(vocab_ids, ENRICH_CHUNK_SIZE)) {
+      const res = await request<{
+        enriched_count: number;
+        provider_used: string;
+        items: VocabBankItem[];
+        warning: string | null;
+      }>("/api/vocab/enrich", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ vocab_ids: chunk, document_id }),
+      });
+      enriched_count += res.enriched_count;
+      provider_used = res.provider_used;
+      items.push(...res.items);
+      if (warning === null && res.warning) {
+        warning = res.warning;
+      }
+    }
+
+    return { enriched_count, provider_used, items, warning };
   },
 
-  triageVocab(
+  async triageVocab(
     vocab_ids: number[],
     status: VocabStatus,
     document_id?: number
   ): Promise<{ updated_count: number; status: VocabStatus; cards_created: number }> {
-    return request("/api/vocab/triage", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ vocab_ids, status, document_id }),
-    });
+    if (vocab_ids.length === 0) {
+      return { updated_count: 0, status, cards_created: 0 };
+    }
+
+    let updated_count = 0;
+    let cards_created = 0;
+
+    for (const chunk of chunkIds(vocab_ids, TRIAGE_CHUNK_SIZE)) {
+      const res = await request<{
+        updated_count: number;
+        status: VocabStatus;
+        cards_created: number;
+      }>("/api/vocab/triage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ vocab_ids: chunk, status, document_id }),
+      });
+      updated_count += res.updated_count;
+      cards_created += res.cards_created;
+    }
+
+    return { updated_count, status, cards_created };
   },
 
-  listVocabBank(params?: {
-    status?: string;
-    cefr?: string;
-    language?: string;
-    q?: string;
-  }): Promise<VocabBankItem[]> {
+  listVocabBank(
+    params?: {
+      status?: string;
+      cefr?: string;
+      language?: string;
+      q?: string;
+      limit?: number;
+    },
+    signal?: AbortSignal
+  ): Promise<VocabBankItem[]> {
     const qs = new URLSearchParams();
     if (params?.status) qs.set("status", params.status);
     if (params?.cefr) qs.set("cefr", params.cefr);
     if (params?.language) qs.set("language", params.language);
     if (params?.q) qs.set("q", params.q);
+    if (params?.limit !== undefined) qs.set("limit", String(params.limit));
     const query = qs.toString();
-    return request<VocabBankItem[]>(`/api/vocab${query ? `?${query}` : ""}`);
+    return request<VocabBankItem[]>(`/api/vocab${query ? `?${query}` : ""}`, {
+      signal,
+    });
   },
 
   updateVocab(vocabId: number, payload: VocabUpdatePayload): Promise<VocabBankItem> {
@@ -176,7 +243,7 @@ export const api = {
     });
   },
 
-  getSrsStats(): Promise<SrsStats> {
-    return request<SrsStats>("/api/srs/stats");
+  getSrsStats(signal?: AbortSignal): Promise<SrsStats> {
+    return request<SrsStats>("/api/srs/stats", { signal });
   },
 };

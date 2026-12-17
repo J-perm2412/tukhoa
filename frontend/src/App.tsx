@@ -46,6 +46,22 @@ export default function App() {
     }
   }, []);
 
+  const refreshDocuments = useCallback(async () => {
+    try {
+      const docs = await api.listDocuments();
+      setDocuments(docs);
+    } catch {
+      // Keep existing list if background refresh fails
+    }
+  }, []);
+
+  const goDocuments = useCallback(() => {
+    if (view !== "documents") {
+      void refreshDocuments();
+    }
+    setView("documents");
+  }, [view, refreshDocuments]);
+
   useEffect(() => {
     void loadBootstrap();
   }, [loadBootstrap]);
@@ -94,7 +110,7 @@ export default function App() {
           <nav className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
-              onClick={() => setView("documents")}
+              onClick={goDocuments}
               className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium transition ${
                 view === "documents" || view === "document-vocab"
                   ? "bg-indigo-50 text-indigo-700"
@@ -174,14 +190,14 @@ export default function App() {
           <DocumentVocabPage
             documentId={selectedDocId}
             settings={settings}
-            onBack={() => setView("documents")}
+            onBack={goDocuments}
             onOpenSettings={() => setShowSettings(true)}
             onGoStudy={() => setView("study")}
           />
         )}
 
         {view === "study" && (
-          <StudyPage onGoDocuments={() => setView("documents")} />
+          <StudyPage onGoDocuments={goDocuments} />
         )}
 
         {view === "stats" && <LibraryStatsPage />}

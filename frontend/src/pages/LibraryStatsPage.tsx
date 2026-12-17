@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Download, Flame, Pencil, Search, Trophy, Volume2, X } from "lucide-react";
 import { api } from "../api/client";
 import type { SrsStats, VocabBankItem, VocabStatus } from "../types";
@@ -17,45 +17,90 @@ export function LibraryStatsPage() {
   const [banner, setBanner] = useState<string | null>(null);
   const [updatingId, setUpdatingId] = useState<number | null>(null);
   const [editingVocab, setEditingVocab] = useState<VocabBankItem | null>(null);
+  const statsAbortRef = useRef<AbortController | null>(null);
+  const statsReqIdRef = useRef(0);
+  const vocabAbortRef = useRef<AbortController | null>(null);
+  const vocabReqIdRef = useRef(0);
 
-  const loadAll = useCallback(async () => {
+  const loadStats = useCallback(async () => {
+    statsAbortRef.current?.abort();
+    const controller = new AbortController();
+    statsAbortRef.current = controller;
+    const reqId = ++statsReqIdRef.current;
+
+    try {
+      const s = await api.getSrsStats(controller.signal);
+      if (reqId !== statsReqIdRef.current) return;
+      setStats(s);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
+      if (reqId !== statsReqIdRef.current) return;
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Không thể tải thống kê ôn tập."
+      );
+    }
+  }, []);
+
+  const loadVocabBank = useCallback(async () => {
+    vocabAbortRef.current?.abort();
+    const controller = new AbortController();
+    vocabAbortRef.current = controller;
+    const reqId = ++vocabReqIdRef.current;
+
     setLoading(true);
     setError(null);
     try {
-      const [s, v] = await Promise.all([
-        api.getSrsStats(),
-        api.listVocabBank({
+      const v = await api.listVocabBank(
+        {
           status: statusFilter || undefined,
           cefr: cefrFilter || undefined,
           q: search.trim() || undefined,
-        }),
-      ]);
-      setStats(s);
+          limit: 500,
+        },
+        controller.signal
+      );
+      if (reqId !== vocabReqIdRef.current) return;
       setItems(v);
     } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
+      if (reqId !== vocabReqIdRef.current) return;
       setError(
         err instanceof Error
           ? err.message
           : "Không thể tải thống kê và kho từ vựng."
       );
     } finally {
-      setLoading(false);
+      if (reqId === vocabReqIdRef.current) {
+        setLoading(false);
+      }
     }
   }, [statusFilter, cefrFilter, search]);
 
   useEffect(() => {
+    void loadStats();
+    return () => {
+      statsAbortRef.current?.abort();
+    };
+  }, [loadStats]);
+
+  useEffect(() => {
     const timer = setTimeout(() => {
-      void loadAll();
+      void loadVocabBank();
     }, 150);
-    return () => clearTimeout(timer);
-  }, [loadAll]);
+    return () => {
+      clearTimeout(timer);
+      vocabAbortRef.current?.abort();
+    };
+  }, [loadVocabBank]);
 
   const handleStatusChange = async (vocabId: number, status: VocabStatus) => {
     setUpdatingId(vocabId);
     setError(null);
     try {
       await api.triageVocab([vocabId], status);
-      await loadAll();
+      await Promise.all([loadStats(), loadVocabBank()]);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Không thể cập nhật trạng thái từ vựng."
@@ -71,6 +116,18 @@ export function LibraryStatsPage() {
 
   const currentStreak = stats?.current_streak_days ?? 0;
   const longestStreak = stats?.longest_streak_days ?? 0;
+  const exportStatus = statusFilter || "all";
+  const exportHref = `/api/export/csv?status=${encodeURIComponent(exportStatus)}`;
+  const exportLabel =
+    statusFilter === "learning"
+      ? "Xuất CSV (Đang học)"
+      : statusFilter === "known"
+      ? "Xuất CSV (Đã biết)"
+      : statusFilter === "new"
+      ? "Xuất CSV (Mới)"
+      : statusFilter === "ignored"
+      ? "Xuất CSV (Bỏ qua)"
+      : "Xuất CSV (Tất cả)";
 
   return (
     <div className="space-y-6">
@@ -80,7 +137,10 @@ export function LibraryStatsPage() {
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => void loadAll()}
+              onClick={() => {
+                void loadStats();
+                void loadVocabBank();
+              }}
               className="rounded-lg bg-rose-600 px-3 py-1 text-xs font-semibold text-white hover:bg-rose-700"
             >
               Thử lại
@@ -189,9 +249,14 @@ export function LibraryStatsPage() {
                 {stats.daily_reviews.map((pt) => (
                   <div key={pt.date} className="flex flex-1 flex-col items-center gap-1">
                     <div
-                      className="w-full rounded-t bg-indigo-500/85 transition-all"
+                      className={`w-full rounded-t transition-all ${
+                        pt.count === 0 ? "bg-slate-200" : "bg-indigo-500/85"
+                      }`}
                       style={{
-                        height: `${Math.max(4, Math.round((pt.count / maxDaily) * 100))}%`,
+                        height:
+                          pt.count === 0
+                            ? "4px"
+                            : `${Math.max(4, Math.round((pt.count / maxDaily) * 100))}%`,
                       }}
                       title={`${pt.date}: ${pt.count} lượt`}
                     />
@@ -234,15 +299,22 @@ export function LibraryStatsPage() {
 
       <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
-          <h3 className="text-base font-semibold text-slate-900">
-            Kho từ vựng ({items.length})
-          </h3>
+          <div>
+            <h3 className="text-base font-semibold text-slate-900">
+              Kho từ vựng ({items.length})
+            </h3>
+            {items.length >= 500 && (
+              <p className="mt-0.5 text-xs text-amber-700">
+                Đang hiển thị tối đa 500 từ gần nhất. Hãy dùng tìm kiếm hoặc bộ lọc để thu hẹp kết quả.
+              </p>
+            )}
+          </div>
           <a
-            href="/api/export/csv"
+            href={exportHref}
             className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
           >
             <Download className="h-3.5 w-3.5" />
-            Xuất CSV cho Anki
+            {exportLabel}
           </a>
         </div>
 
@@ -504,7 +576,7 @@ export function LibraryStatsPage() {
           onClose={() => setEditingVocab(null)}
           onSaved={async (updated) => {
             setBanner(`Đã cập nhật thông tin từ "${updated.display_form}".`);
-            await loadAll();
+            await loadVocabBank();
           }}
         />
       )}

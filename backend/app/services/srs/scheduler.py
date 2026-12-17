@@ -12,9 +12,26 @@ _RATING_MAP = {
 }
 
 
+def _ensure_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _load_card(fsrs_card_dict: dict, ref_now: datetime) -> Card:
+    if isinstance(fsrs_card_dict, dict) and fsrs_card_dict:
+        try:
+            card = Card.from_dict(dict(fsrs_card_dict))
+            card.due = _ensure_utc(card.due)
+            return card
+        except (KeyError, ValueError, TypeError):
+            pass
+    return Card(due=ref_now)
+
+
 def format_interval_vi(now: datetime, due: datetime) -> str:
     """Format delta between review time and next due time in Vietnamese."""
-    delta_seconds = max(0, int((due - now).total_seconds()))
+    delta_seconds = max(0, int((_ensure_utc(due) - _ensure_utc(now)).total_seconds()))
     if delta_seconds < 60:
         return "< 1 phút"
     minutes = round(delta_seconds / 60)
@@ -35,7 +52,8 @@ def format_interval_vi(now: datetime, due: datetime) -> str:
 
 def create_initial_card_state(now: datetime | None = None) -> dict:
     """Create serialized initial FSRS card dict."""
-    card = Card(due=now or datetime.now(timezone.utc))
+    due = _ensure_utc(now) if now is not None else datetime.now(timezone.utc)
+    card = Card(due=due)
     return card.to_dict()
 
 
@@ -50,15 +68,13 @@ def state_label(card_dict: dict) -> str:
 
 def preview_intervals(fsrs_card_dict: dict, now: datetime | None = None) -> dict[int, str]:
     """Compute next interval labels for ratings 1..4 without mutating input."""
-    ref_now = now or datetime.now(timezone.utc)
-    if ref_now.tzinfo is None:
-        ref_now = ref_now.replace(tzinfo=timezone.utc)
+    ref_now = _ensure_utc(now) if now is not None else datetime.now(timezone.utc)
 
     previews: dict[int, str] = {}
     for rating_int, rating_enum in _RATING_MAP.items():
-        card_copy = Card.from_dict(dict(fsrs_card_dict))
+        card_copy = _load_card(fsrs_card_dict, ref_now)
         updated_card, _ = _SCHEDULER.review_card(card_copy, rating_enum, review_datetime=ref_now)
-        previews[rating_int] = format_interval_vi(ref_now, updated_card.due)
+        previews[rating_int] = format_interval_vi(ref_now, _ensure_utc(updated_card.due))
     return previews
 
 
@@ -69,20 +85,19 @@ def review_card(
     response_ms: int | None = None,
 ) -> tuple[dict, datetime, str, dict]:
     """Apply FSRS review and return (updated_card_dict, due_at, state_label, review_log_dict)."""
-    ref_now = now or datetime.now(timezone.utc)
-    if ref_now.tzinfo is None:
-        ref_now = ref_now.replace(tzinfo=timezone.utc)
+    ref_now = _ensure_utc(now) if now is not None else datetime.now(timezone.utc)
 
     rating_enum = _RATING_MAP.get(rating)
     if rating_enum is None:
         raise ValueError("Rating phải nằm trong khoảng 1..4")
 
-    card_obj = Card.from_dict(dict(fsrs_card_dict))
+    card_obj = _load_card(fsrs_card_dict, ref_now)
     updated_card, log_obj = _SCHEDULER.review_card(
         card_obj,
         rating_enum,
         review_datetime=ref_now,
         review_duration=response_ms,
     )
+    due = _ensure_utc(updated_card.due)
     updated_dict = updated_card.to_dict()
-    return updated_dict, updated_card.due, state_label(updated_dict), log_obj.to_dict()
+    return updated_dict, due, state_label(updated_dict), log_obj.to_dict()
