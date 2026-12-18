@@ -175,3 +175,11 @@ export interface QuizResponse {
   total: number;
   questions: QuizQuestion[];
 }
+
+export interface SeedSamplesResponse {
+  documents_added: number;
+  documents_skipped: number;
+  starter_vocab_enriched: number;
+  cards_created: number;
+  total_documents: number;
+}

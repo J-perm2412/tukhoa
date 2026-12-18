@@ -3,6 +3,7 @@ import type {
   DocumentSummary,
   DueQueueResponse,
   QuizResponse,
+  SeedSamplesResponse,
   SettingsOut,
   SrsStats,
   VocabBankItem,
@@ -107,6 +108,12 @@ export const api = {
   deleteDocument(id: number): Promise<{ deleted: boolean }> {
     return request<{ deleted: boolean }>(`/api/documents/${id}`, {
       method: "DELETE",
+    });
+  },
+
+  seedSamples(): Promise<SeedSamplesResponse> {
+    return request<SeedSamplesResponse>("/api/documents/seed-samples", {
+      method: "POST",
     });
   },
 

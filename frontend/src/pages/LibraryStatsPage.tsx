@@ -13,7 +13,8 @@ export function LibraryStatsPage() {
   const [cefrFilter, setCefrFilter] = useState("");
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [statsError, setStatsError] = useState<string | null>(null);
+  const [vocabError, setVocabError] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
   const [updatingId, setUpdatingId] = useState<number | null>(null);
   const [editingVocab, setEditingVocab] = useState<VocabBankItem | null>(null);
@@ -28,6 +29,7 @@ export function LibraryStatsPage() {
     statsAbortRef.current = controller;
     const reqId = ++statsReqIdRef.current;
 
+    setStatsError(null);
     try {
       const s = await api.getSrsStats(controller.signal);
       if (reqId !== statsReqIdRef.current) return;
@@ -35,7 +37,7 @@ export function LibraryStatsPage() {
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return;
       if (reqId !== statsReqIdRef.current) return;
-      setError(
+      setStatsError(
         err instanceof Error
           ? err.message
           : "Không thể tải thống kê ôn tập."
@@ -50,7 +52,7 @@ export function LibraryStatsPage() {
     const reqId = ++vocabReqIdRef.current;
 
     setLoading(true);
-    setError(null);
+    setVocabError(null);
     try {
       const v = await api.listVocabBank(
         {
@@ -66,10 +68,10 @@ export function LibraryStatsPage() {
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return;
       if (reqId !== vocabReqIdRef.current) return;
-      setError(
+      setVocabError(
         err instanceof Error
           ? err.message
-          : "Không thể tải thống kê và kho từ vựng."
+          : "Không thể tải kho từ vựng."
       );
     } finally {
       if (reqId === vocabReqIdRef.current) {
@@ -97,12 +99,12 @@ export function LibraryStatsPage() {
 
   const handleStatusChange = async (vocabId: number, status: VocabStatus) => {
     setUpdatingId(vocabId);
-    setError(null);
+    setVocabError(null);
     try {
       await api.triageVocab([vocabId], status);
       await Promise.all([loadStats(), loadVocabBank()]);
     } catch (err) {
-      setError(
+      setVocabError(
         err instanceof Error ? err.message : "Không thể cập nhật trạng thái từ vựng."
       );
     } finally {
@@ -131,24 +133,44 @@ export function LibraryStatsPage() {
 
   return (
     <div className="space-y-6">
-      {error && (
+      {statsError && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
-          <span>{error}</span>
+          <span>{statsError}</span>
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => {
-                void loadStats();
-                void loadVocabBank();
-              }}
+              onClick={() => void loadStats()}
               className="rounded-lg bg-rose-600 px-3 py-1 text-xs font-semibold text-white hover:bg-rose-700"
             >
               Thử lại
             </button>
             <button
               type="button"
-              onClick={() => setError(null)}
-              aria-label="Đóng thông báo lỗi"
+              onClick={() => setStatsError(null)}
+              aria-label="Đóng thông báo lỗi thống kê"
+              className="rounded p-1 text-rose-500 hover:bg-rose-100"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {vocabError && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+          <span>{vocabError}</span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void loadVocabBank()}
+              className="rounded-lg bg-rose-600 px-3 py-1 text-xs font-semibold text-white hover:bg-rose-700"
+            >
+              Thử lại
+            </button>
+            <button
+              type="button"
+              onClick={() => setVocabError(null)}
+              aria-label="Đóng thông báo lỗi kho từ vựng"
               className="rounded p-1 text-rose-500 hover:bg-rose-100"
             >
               <X className="h-4 w-4" />

@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from app.db.database import Base, get_db
+from app.db.database import Base, attach_sqlite_pragmas, get_db
 from app.db.models import ReviewLog, SrsCard, UserVocabState, VocabItem
 from app.main import create_app
 from app.services.llm.provider import (
@@ -25,6 +25,7 @@ from app.services.llm.provider import (
 from app.services.nlp.registry import get_adapter
 from app.services.parsers.extract_text import parse_document
 from app.services.srs.scheduler import (
+    _load_card,
     create_initial_card_state,
     format_interval_vi,
     preview_intervals,
@@ -41,6 +42,7 @@ def client(tmp_path: Path):
         connect_args={"check_same_thread": False},
         future=True,
     )
+    attach_sqlite_pragmas(engine)
     TestingSessionLocal = sessionmaker(
         bind=engine, autoflush=False, autocommit=False, expire_on_commit=False
     )
@@ -834,3 +836,99 @@ def test_tts_atomic_write_and_timeout_cleanup(tmp_path: Path):
         assert list(lang_dir.glob("*.tmp.mp3")) == []
     finally:
         settings.audio_dir = orig_audio_dir
+
+
+def test_scheduler_naive_last_review_normalized():
+    t0 = datetime(2026, 12, 16, 10, 0, tzinfo=timezone.utc)
+    t1 = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)
+    reviewed_dict, _, _, _ = review_card(create_initial_card_state(t0), rating=3, now=t0)
+    reviewed_dict["due"] = "2026-12-18T09:00:00"
+    reviewed_dict["last_review"] = "2026-12-16T10:00:00"
+
+    loaded = _load_card(reviewed_dict, t1)
+    assert loaded.due.tzinfo == timezone.utc
+    assert loaded.last_review is not None
+    assert loaded.last_review.tzinfo == timezone.utc
+
+    previews = preview_intervals(reviewed_dict, now=t1)
+    assert set(previews.keys()) == {1, 2, 3, 4}
+
+    updated, next_due, state, _ = review_card(reviewed_dict, rating=3, now=t1)
+    assert next_due.tzinfo == timezone.utc
+    assert state in {"Learning", "Review", "Relearning"}
+    assert updated.get("last_review") is not None
+
+
+def test_unicode_case_insensitive_search_ru_and_vi(client: TestClient):
+    doc = client.post(
+        "/api/documents/text",
+        json={
+            "title": "Unicode Search Doc",
+            "text": "Современная лингвистика изучает сложные контексты.",
+            "language": "ru",
+        },
+    ).json()
+    doc_id = doc["id"]
+
+    # Lowercase Russian query matches capitalized sentence text ("Современная")
+    doc_search_ru = client.get(f"/api/documents/{doc_id}?q=современная").json()
+    assert doc_search_ru["total_filtered"] >= 1
+
+    # Pick a vocab item and set Vietnamese meaning starting with uppercase "Động từ"
+    detail = client.get(f"/api/documents/{doc_id}").json()
+    vocab_id = detail["vocab"][0]["vocab_id"]
+    client.patch(
+        f"/api/vocab/{vocab_id}",
+        json={"meaning_vi": "Động từ mô tả hành động"},
+    )
+
+    doc_search_vi = client.get(f"/api/documents/{doc_id}?q=động").json()
+    assert any(item["vocab_id"] == vocab_id for item in doc_search_vi["vocab"])
+
+    bank_search_vi = client.get("/api/vocab?q=động").json()
+    assert any(item["vocab_id"] == vocab_id for item in bank_search_vi)
+
+    bank_search_ru = client.get("/api/vocab?q=лингвистика").json()
+    assert len(bank_search_ru) >= 1
+
+
+def test_seed_samples_endpoint_idempotent_and_playable(client: TestClient):
+    first = client.post("/api/documents/seed-samples")
+    assert first.status_code == 200
+    first_body = first.json()
+    assert first_body["documents_added"] == 6
+    assert first_body["documents_skipped"] == 0
+    assert first_body["starter_vocab_enriched"] == 8
+    assert first_body["cards_created"] == 16
+    assert first_body["total_documents"] == 6
+
+    docs = client.get("/api/documents").json()
+    assert len(docs) == 6
+    langs = {d["language"] for d in docs}
+    assert langs == {"en", "ru"}
+
+    due = client.get("/api/srs/due").json()
+    assert due["due_total"] == 16
+    assert len(due["cards"]) == 16
+    assert {c["language"] for c in due["cards"]} == {"en", "ru"}
+    assert {c["card_type"] for c in due["cards"]} == {"flashcard", "cloze"}
+    assert all(c["meaning_vi"] for c in due["cards"])
+
+    quiz = client.get("/api/srs/quiz?limit=10").json()
+    assert quiz["total"] == 8
+    assert {q["language"] for q in quiz["questions"]} == {"en", "ru"}
+    for q in quiz["questions"]:
+        assert "_____" in q["prompt_sentence"]
+        assert len(q["options"]) == 4
+        assert q["correct_answer"] in q["options"]
+
+    # Second call must be strictly idempotent
+    second = client.post("/api/documents/seed-samples")
+    assert second.status_code == 200
+    assert second.json() == {
+        "documents_added": 0,
+        "documents_skipped": 6,
+        "starter_vocab_enriched": 0,
+        "cards_created": 0,
+        "total_documents": 6,
+    }

@@ -1,6 +1,6 @@
 import { useRef, useState, type FormEvent } from "react";
-import { Upload, FileText, Trash2, ArrowRight, Sparkles, BookOpen, RefreshCw } from "lucide-react";
-import type { DocumentSummary, LanguageInfo } from "../types";
+import { Upload, FileText, Trash2, ArrowRight, Sparkles, BookOpen, RefreshCw, X } from "lucide-react";
+import type { DocumentSummary, LanguageInfo, SeedSamplesResponse } from "../types";
 
 const MAX_FILE_SIZE_MB = 20;
 const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024;
@@ -15,6 +15,7 @@ interface Props {
   onUploadFile: (file: File, language: string, title?: string) => Promise<void>;
   onSubmitText: (title: string, text: string, language: string) => Promise<void>;
   onDeleteDocument: (docId: number) => Promise<void>;
+  onSeedSamples: () => Promise<SeedSamplesResponse>;
 }
 
 export function DocumentsPage({
@@ -26,6 +27,7 @@ export function DocumentsPage({
   onUploadFile,
   onSubmitText,
   onDeleteDocument,
+  onSeedSamples,
 }: Props) {
   const [tab, setTab] = useState<"file" | "paste">("file");
   const [language, setLanguage] = useState("en");
@@ -34,9 +36,11 @@ export function DocumentsPage({
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [dragging, setDragging] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [seeding, setSeeding] = useState(false);
   const [deletingId, setDeletingId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [listError, setListError] = useState<string | null>(null);
+  const [seedBanner, setSeedBanner] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const validateAndSetFile = (file: File | null) => {
@@ -130,6 +134,38 @@ export function DocumentsPage({
       setListError(err instanceof Error ? err.message : "Không thể xoá tài liệu.");
     } finally {
       setDeletingId(null);
+    }
+  };
+
+  const handleSeedSamples = async () => {
+    if (seeding) return;
+    setListError(null);
+    setSeedBanner(null);
+    setSeeding(true);
+    try {
+      const res = await onSeedSamples();
+      if (res.documents_added > 0) {
+        const skippedPart =
+          res.documents_skipped > 0
+            ? ` (bỏ qua ${res.documents_skipped} tài liệu đã có)`
+            : "";
+        setSeedBanner(
+          `Đã nạp ${res.documents_added} tài liệu mẫu (Anh + Nga)${skippedPart} và tạo ${res.cards_created} thẻ SRS khởi động.`
+        );
+      } else if (res.cards_created > 0) {
+        setSeedBanner(
+          `Tất cả tài liệu mẫu đã có sẵn trong thư viện; đã bổ sung ${res.cards_created} thẻ SRS khởi động.`
+        );
+      } else {
+        setSeedBanner("Tất cả tài liệu mẫu đã có sẵn trong thư viện.");
+      }
+      await onRefresh();
+    } catch (err) {
+      setListError(
+        err instanceof Error ? err.message : "Không thể nạp bộ tài liệu mẫu."
+      );
+    } finally {
+      setSeeding(false);
     }
   };
 
@@ -291,24 +327,57 @@ export function DocumentsPage({
       </section>
 
       <section className="space-y-4">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-base font-semibold text-slate-900">
             Tài liệu đã nhập ({documents.length})
           </h3>
-          <button
-            type="button"
-            onClick={() => void onRefresh()}
-            disabled={loading}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-            Làm mới
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleSeedSamples()}
+              disabled={seeding || loading}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Sparkles className={`h-3.5 w-3.5 ${seeding ? "animate-pulse" : ""}`} />
+              {seeding ? "Đang nạp bộ tài liệu mẫu..." : "Nạp bộ tài liệu mẫu (Anh + Nga)"}
+            </button>
+            <button
+              type="button"
+              onClick={() => void onRefresh()}
+              disabled={loading || seeding}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+              Làm mới
+            </button>
+          </div>
         </div>
 
+        {seedBanner && (
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+            <span>{seedBanner}</span>
+            <button
+              type="button"
+              onClick={() => setSeedBanner(null)}
+              aria-label="Đóng thông báo nạp tài liệu mẫu"
+              className="rounded p-1 text-emerald-600 hover:bg-emerald-100"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+
         {listError && (
-          <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
-            {listError}
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+            <span>{listError}</span>
+            <button
+              type="button"
+              onClick={() => setListError(null)}
+              aria-label="Đóng thông báo lỗi"
+              className="rounded p-1 text-rose-500 hover:bg-rose-100"
+            >
+              <X className="h-4 w-4" />
+            </button>
           </div>
         )}
 
@@ -325,6 +394,15 @@ export function DocumentsPage({
             <p className="mt-1 text-xs text-slate-500">
               Hãy tải một file PDF/DOCX/TXT hoặc dán một đoạn văn ngoại ngữ ở trên để bắt đầu.
             </p>
+            <button
+              type="button"
+              onClick={() => void handleSeedSamples()}
+              disabled={seeding}
+              className="mt-4 inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Sparkles className={`h-4 w-4 ${seeding ? "animate-pulse" : ""}`} />
+              {seeding ? "Đang nạp bộ tài liệu mẫu..." : "Nạp bộ tài liệu mẫu (Anh + Nga)"}
+            </button>
           </div>
         ) : (
           <div className="grid gap-4 md:grid-cols-2">

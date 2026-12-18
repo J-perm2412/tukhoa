@@ -61,6 +61,27 @@ cd d:\project\tukhoa\backend
 .\.venv\Scripts\uvicorn.exe app.main:app --reload --port 8000
 ```
 
+### Bộ tài liệu mẫu (Anh + Nga) & Nạp nhanh thẻ SRS khởi động
+
+Thư mục `samples/` cung cấp sẵn **6 tài liệu mẫu** đa định dạng (4 tiếng Anh + 2 tiếng Nga):
+
+- `01_memory_and_learning.pdf` (`en`) — Spaced repetition & long-term memory
+- `02_future_of_work.docx` (`en`) — Automation & asynchronous collaboration
+- `03_podcast_transcript.srt` (`en`) — Phụ đề podcast về procrastination
+- `04_deep_work_essay.txt` (`en`) — Deep focus & digital distraction
+- `05_russian_memory_ru.txt` (`ru`) — Интервальное повторение и активное воспроизведение (có các từ chứa `ё`)
+- `06_russian_tech_ru.docx` (`ru`) — Модульная архитектура и локальные ИИ-инструменты (gồm bảng 2 cột)
+
+Bạn có thể nạp toàn bộ 6 tài liệu mẫu kèm **8 từ vựng khởi động đã có nghĩa tiếng Việt + 16 thẻ SRS** (chơi ngay Flashcard, Cloze và Trắc nghiệm mà chưa cần API key) theo 1 trong 2 cách:
+
+- **Trên giao diện web**: Bấm nút **"Nạp bộ tài liệu mẫu (Anh + Nga)"** tại trang Tài liệu (`POST /api/documents/seed-samples`, tự bỏ qua các file đã có).
+- **Qua dòng lệnh (CLI)**:
+
+```powershell
+cd d:\project\tukhoa\backend
+.\.venv\Scripts\python.exe scripts\seed_samples.py
+```
+
 ### 2. Frontend (React + Vite + TypeScript)
 
 Mở terminal mới:

@@ -15,10 +15,12 @@ from app.schemas.documents import (
     DocumentDetail,
     DocumentSummary,
     DocumentTextCreate,
+    SeedSamplesResponse,
     VocabOccurrenceOut,
 )
 from app.services.nlp.extractor import ingest_parsed_document
 from app.services.parsers.extract_text import ParsedDocument, ParsedPage, parse_document
+from app.services.seed_service import seed_sample_documents
 
 router = APIRouter(prefix="/api/documents", tags=["documents"])
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
@@ -128,6 +130,13 @@ def create_text_document(payload: DocumentTextCreate, db: Session = Depends(get_
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return _build_document_summary(db, doc)
+
+
+@router.post("/seed-samples", response_model=SeedSamplesResponse)
+def seed_samples(db: Session = Depends(get_db)):
+    """Idempotently load bundled EN+RU sample documents and starter SRS cards."""
+    summary = seed_sample_documents(db, with_starter_cards=True)
+    return SeedSamplesResponse(**summary)
 
 
 @router.get("", response_model=list[DocumentSummary])

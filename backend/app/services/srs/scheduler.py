@@ -23,6 +23,8 @@ def _load_card(fsrs_card_dict: dict, ref_now: datetime) -> Card:
         try:
             card = Card.from_dict(dict(fsrs_card_dict))
             card.due = _ensure_utc(card.due)
+            if card.last_review is not None:
+                card.last_review = _ensure_utc(card.last_review)
             return card
         except (KeyError, ValueError, TypeError):
             pass

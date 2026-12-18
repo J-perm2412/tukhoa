@@ -55,3 +55,11 @@ class DocumentDetail(BaseModel):
     document: DocumentSummary
     vocab: list[VocabOccurrenceOut]
     total_filtered: int
+
+
+class SeedSamplesResponse(BaseModel):
+    documents_added: int
+    documents_skipped: int
+    starter_vocab_enriched: int
+    cards_created: int
+    total_documents: int

@@ -183,6 +183,7 @@ export default function App() {
             onUploadFile={handleUploadFile}
             onSubmitText={handleSubmitText}
             onDeleteDocument={handleDeleteDocument}
+            onSeedSamples={() => api.seedSamples()}
           />
         )}
 
